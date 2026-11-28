@@ -228,6 +228,14 @@ public class SpeedCameraManager {
                     continue;
                 }
                 if (lat < -85 || lat > 85 || lon < -180 || lon > 180) continue;
+                // Skip non-camera road hazards (101..115 speed bumps/crosswalks/curves in MapCam Navitel exports)
+                if (type >= 100 || (type > 5 && type < 11) || type > 15) continue;
+                if (dir < 0) {
+                    dir = 0;
+                    dirType = 0;
+                } else {
+                    dir = ((dir % 360) + 360) % 360;
+                }
                 if (speed <= 0 || speed > 150) speed = 60;
                 out.add(new SpeedCamera(id, lat, lon, type, speed, dirType, dir));
                 seq++;

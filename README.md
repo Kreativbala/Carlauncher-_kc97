@@ -64,19 +64,20 @@ Many aftermarket Chinese Android head units (e.g., **KC97 / X20G_CJ01_KTE / Heli
 
 The launcher syncs directly against [`cameras/speedcam_kg.txt`](cameras/speedcam_kg.txt) on the `main` branch — **no APK rebuild or PC connection required!**
 
-### Step 1 — Edit `cameras/speedcam_kg.txt` on GitHub (even from your phone)
-1. Open [`cameras/speedcam_kg.txt`](https://github.com/Kreativbala/Carlauncher-_kc97/blob/main/cameras/speedcam_kg.txt) on GitHub and click the pencil icon (**Edit this file**).
-2. Add or paste rows in standard **Navitel / SpeedCamOnLine CSV format**:
-   ```text
-   IDX,X(longitude),Y(latitude),TYPE,SPEED,DIRTYPE,DIRECTION
-   ```
-   > **Important:** `X` is **longitude** (`74.xxxxx`) first, followed by `Y` **latitude** (`42.xxxxx`)! (6-column iGO format without `IDX` is also accepted.)
-   - `DIRTYPE`: `0` = all directions (`DIRECTION=0`), `1` = one-way matching your travel azimuth (`0..359°`), `2` = bi-directional along the road (`DIRECTION` and `+180°`).
-   - Example (`60 km/h` eastbound camera at `85°`):
-     ```csv
-     137,74.16440,42.84782,1,60,1,85
-     ```
-3. Click **Commit changes...** to `main`.
+### Step 1 — Download a Full Database & Push to GitHub
+
+You can download a complete Kyrgyzstan / CIS `SpeedCam.txt` in **Navitel (`.txt`)** format from **MapCam.info** or **SpeedCamOnLine.ru** and upload it in either of two ways:
+
+- **Option A — 1-Click PC Script (`update_cameras.ps1`):**  
+  Place `SpeedCam.txt` in your `Downloads` folder and run:
+  ```powershell
+  .\update_cameras.ps1
+  ```
+  [update_cameras.ps1](update_cameras.ps1) automatically strips non-camera road hazards (speed bumps `101+`, crosswalks), writes `cameras/speedcam_kg.txt` + `assets/speedcam_kg.txt`, and runs `git commit` + `git push` to GitHub!
+- **Option B — Directly from Your Phone Browser on GitHub (No PC):**  
+  1. Rename your downloaded file to **`speedcam_kg.txt`**.
+  2. Open [`cameras/` on GitHub](https://github.com/Kreativbala/Carlauncher-_kc97/tree/main/cameras) → click **Add file → Upload files** → select **`speedcam_kg.txt`** → click **Commit changes**.
+  3. Or click **Edit** on [`cameras/speedcam_kg.txt`](https://github.com/Kreativbala/Carlauncher-_kc97/blob/main/cameras/speedcam_kg.txt) to append individual lines (`IDX,X(lon),Y(lat),TYPE,SPEED,DIRTYPE,DIRECTION`, e.g. `137,74.16440,42.84782,1,60,1,85`).
 
 ### Step 2 — Tap Update on the Head Unit
 1. With 4G or Wi-Fi active on the head unit, tap **`📷 Камеры (...)`** at the top-left of the map.
