@@ -1,14 +1,15 @@
 **🇬🇧 English** | **[🇷🇺 Русский](ARCHITECTURE.md)**
 
-# Technical Architecture — KC97 Cockpit Launcher (v1.9)
+# Technical Architecture — KC97 Cockpit Launcher (v2.8)
 
 ## 1. Target Platform & Design Philosophy
 
-Designed specifically for aftermarket Chinese Android head units (tested on **KTE KC97 / X20G_CJ01_KTE**, MediaTek MT6797 Helio X20, 4 GB RAM, real **Android 8.0 Oreo API 26**, `2000×1200` display).
+Designed specifically for aftermarket KTE Android head units (tested on **KTE KC97 / X20G_CJ01_KTE**, MediaTek MT6797 Helio X20, 4 GB RAM, real **Android 8.0 Oreo API 26**, `2000×1200` @ `240 dpi` display).
 
 Core design principle — **zero external dependencies and zero WebViews**:
 - Entire UI is constructed programmatically using native Android `View` and `Canvas` APIs.
-- Avoiding AndroidX, Gradle bloat, and Chromium WebViews keeps the signed APK at **~58 KB** and active RAM footprint around **28–36 MB** (vs. 300–1000 MB for stock/third-party launchers).
+- Avoiding AndroidX, Gradle bloat, and Chromium WebViews keeps the signed APK around **~100 KB**, idle CPU near **0%**, and active RAM footprint around **~45–55 MB**.
+- A persistent base copy is installed under `/kuser/app/KC97CarLauncher/KC97CarLauncher.apk` (leaving `dm-verity` `/system` untouched) so `PackageManager` grants `FLAG_SYSTEM` on boot, while `/ksys/etc/accwhitelist.conf` and `/ksys/etc/recentlist.conf` protect the process across `ACC OFF` sleep cycles.
 
 ---
 
@@ -16,13 +17,16 @@ Core design principle — **zero external dependencies and zero WebViews**:
 
 | Class | Responsibility |
 |---|---|
-| `MainActivity` | Responsive dashboard layout (64%/36% height split: 33% telemetry + 67% map; 55% dock + 45% media), system & GPIO sensor polling, GPS+OBD speed fusion, auto-night brightness control, OBD settings dialog. |
-| `NativeMapView` | Multi-threaded raster tile renderer for Yandex Maps (EPSG:3395 elliptical Mercator) + live traffic overlay (`jgo`). Two-tier cache: in-memory `LruCache` + persistent disk cache at `/sdcard/KC97MapCache/{z}/{x}/{y}.png`. Automatic parent-tile fallback when offline; night dimming via `ColorMatrix`. |
-| `ObdBridgeManager` | Background ELM327 v1.5 poller over Unix domain socket `/dev/socket/goc_spp` + local TCP bridge on `127.0.0.1:35000`. Implements Speed-Density fuel consumption and persistent `SharedPreferences` accumulation. |
-| `CarStatusView` | Vector top-down car graphic with dynamic headlight beams (`Headlamp`), brake/taillight glow when stopped or on handbrake, and white reverse lights (`backcar_satus`). |
-| `CarMediaListenerService` | `NotificationListenerService` + `MediaSessionManager` tracking `ru.yandex.music` and `com.spotify.music` metadata, album art, and media transport actions. |
-| `MediaIconButton` | Custom Canvas-rendered `PREV`, `PLAY`, `PAUSE`, `NEXT` controls (avoids Android 8 color emoji rendering glitches on Unicode symbols like `⏸`). |
-| `AppDrawerDialog` | Lightweight 6-column dark app drawer loaded asynchronously. |
+| `MainActivity` | Responsive dashboard layout (60%/40% height split: 33% telemetry + 67% map; 51% dock + 49% full-width 2-row media deck), GPIO & sensor polling, GPS+OBD speed fusion, auto-night brightness, managed DVR autostart/minimize, and `UID 1000` static home Wi-Fi IP helper. |
+| `NativeMapView` | Multi-threaded raster tile renderer for Yandex Maps (EPSG:3395) + live traffic (`jgo`), route polylines, speed camera markers, offline parent-tile fallback, and `ColorMatrix` night dimming. |
+| `ObdBridgeManager` | Process-wide single-instance (`INSTANCE_LOCK`) ELM327 v1.5 poller over `/dev/socket/goc_spp` (exact 12-byte MAC frame) + `/data/goc/bt_conf.ini` auto-discovery + `127.0.0.1:35000` TCP bridge + Speed-Density fuel computer + clean `ACTION_SCREEN_OFF` sleep close. |
+| `CarMediaListenerService` | `NotificationListenerService` + `MediaSessionManager` + `WRITE_SECURE_SETTINGS` self-heal + `su 0 dumpsys media_session` fallback: metadata, cover art, live `getQueue()` playlist, `skipToQueueItem()`, and native Like `♥` (`PlaybackState.CustomAction` / `Rating`) for Yandex Music & Spotify. |
+| `MediaIconButton` | Custom vector Canvas renderer for oversized `PREV`, `PLAY`, `PAUSE`, `NEXT`, `MINUS`, `PLUS`, `HEART_OUTLINE`, and `HEART_FILLED` buttons. |
+| `SpeedCameraManager` | Direction-aware 420 m speed camera warner (`+9 km/h` default margin, Russian TTS + chime with `AudioFocus`), 1-tap GitHub Raw sync (`cameras/speedcam_kg.txt`), and separate `user_cameras.txt`. |
+| `RouteManager` | Nominatim geocoder, Home/Work favorites, persistent OSRM routing, and offline Chuy–Boom–Issyk-Kul corridor router. |
+| `OfflineMapUpdater` | On-device Wi-Fi downloader for missing regional & `z=14` Boom Gorge offline tiles. |
+| `TripLogger` | Silent 1 Hz CSV telemetry black box (`/sdcard/KC97Logs/*.csv`, 30-day retention) with 1-tap Share export. |
+| `CarStatusView` / `AppDrawerDialog` | Dynamic top-down car graphic (headlights, brake lights, reverse) and 6-column dark app drawer. |
 
 ---
 
