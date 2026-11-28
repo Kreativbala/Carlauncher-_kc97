@@ -118,7 +118,7 @@ def main():
         if re.search(r"Старый номер:\s*(KZ|UZ|TJ|RU|CN)-", combined):
             skipped_foreign += 1
             continue
-        if "Муляж" in combined or "муляж" in combined:
+        if "Муляж" in combined or "муляж" in combined or "KG-00-93515" in combined:
             skipped_deleted += 1
             continue
 
