@@ -64,20 +64,16 @@ Many aftermarket Chinese Android head units (e.g., **KC97 / X20G_CJ01_KTE / Heli
 
 The launcher syncs directly against [`cameras/speedcam_kg.txt`](cameras/speedcam_kg.txt) on the `main` branch — **no APK rebuild or PC connection required!**
 
-### Step 1 — Download a Full Database & Push to GitHub
+### Step 1 — Live Kyrgyzstan Camera Maps & 1-Command Auto-Sync to GitHub
 
-You can download a complete Kyrgyzstan / CIS `SpeedCam.txt` in **Navitel (`.txt`)** format from **MapCam.info** or **SpeedCamOnLine.ru** and upload it in either of two ways:
-
-- **Option A — 1-Click PC Script (`update_cameras.ps1`):**  
-  Place `SpeedCam.txt` in your `Downloads` folder and run:
+- **Live interactive map:** **[SpeedCamOnLine.ru — Kyrgyzstan Map](https://speedcamonline.ru/geo/42.87460/74.59980/13/)** (zoom `13+` to view all active Safe City «Avtouragan» / «Prizma» complexes, highway radars, photos, and radar cones) and **[OpenSpeedcam.net](https://openspeedcam.net/)**.
+- **Option A — Zero-Login Automatic Sync from SpeedCamOnLine.ru (`sync_speedcamonline_kg.py`):**
   ```powershell
-  .\update_cameras.ps1
+  python .\sync_speedcamonline_kg.py --push
   ```
-  [update_cameras.ps1](update_cameras.ps1) automatically strips non-camera road hazards (speed bumps `101+`, crosswalks), writes `cameras/speedcam_kg.txt` + `assets/speedcam_kg.txt`, and runs `git commit` + `git push` to GitHub!
-- **Option B — Directly from Your Phone Browser on GitHub (No PC):**  
-  1. Rename your downloaded file to **`speedcam_kg.txt`**.
-  2. Open [`cameras/` on GitHub](https://github.com/Kreativbala/Carlauncher-_kc97/tree/main/cameras) → click **Add file → Upload files** → select **`speedcam_kg.txt`** → click **Commit changes**.
-  3. Or click **Edit** on [`cameras/speedcam_kg.txt`](https://github.com/Kreativbala/Carlauncher-_kc97/blob/main/cameras/speedcam_kg.txt) to append individual lines (`IDX,X(lon),Y(lat),TYPE,SPEED,DIRTYPE,DIRECTION`, e.g. `137,74.16440,42.84782,1,60,1,85`).
+  [sync_speedcamonline_kg.py](sync_speedcamonline_kg.py) fetches every active camera across all regions of Kyrgyzstan directly from `SpeedCamOnLine.ru`, computes exact 1-degree travel bearings from radar cone geometry, strips deleted/dummy/border-country points, updates `cameras/speedcam_kg.txt` + `assets/speedcam_kg.txt`, and pushes straight to GitHub!
+- **Option B — Import Any Navitel `.txt` File (`update_cameras.ps1` or GitHub Web Upload):**  
+  Run `.\update_cameras.ps1` ([update_cameras.ps1](update_cameras.ps1)) on any downloaded `SpeedCam.txt`, or upload `speedcam_kg.txt` via **Add file → Upload files** in [`cameras/` on GitHub](https://github.com/Kreativbala/Carlauncher-_kc97/tree/main/cameras).
 
 ### Step 2 — Tap Update on the Head Unit
 1. With 4G or Wi-Fi active on the head unit, tap **`📷 Камеры (...)`** at the top-left of the map.
