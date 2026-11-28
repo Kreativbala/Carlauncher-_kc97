@@ -1,6 +1,10 @@
 # Changelog / История изменений
 
-## [2.7] — 2026-11-28 (Current Stable / Текущая стабильная)
+## [2.8] — 2026-11-28 (Current Stable / Текущая стабильная)
+- **EN:** Redesigned the Media Card into a **full-width 2-row oversized button deck** (`60%/40%` vertical split, `51%/49%` bottom split): `Prev / Play-Pause / Next / Like ♥` and the dedicated `− / 🔊 / +` volume rocker now span the entire card width (~3.5× larger touch targets for effortless blind tapping while driving).
+- **RU:** Переработана эргономика карточки плеера под вождение вслепую: кнопки вынесены на всю ширину карточки в **2 крупных полноразмерных ряда** (`Назад / Пауза-Старт / Дальше / Лайк ♥` сверху и широкая качелька громкости `− / 🔊 / +` внизу — площадь кнопок увеличена почти в **4 раза**, использовано всё свободное место внизу).
+
+## [2.7] — 2026-11-28
 - **EN:** Added dedicated **Volume Controls (`−` / `🔊 N` / `+`)** with hold-to-repeat and 1-tap Mute directly inside the Media Card, and cleanly disabled the obstructive white `KteAutoFloatBar` (`com.kte.floatbar`) circle over the map.
 - **EN:** Added native 1-tap **Like / Favorite Heart Button (`♡` / `♥`)** for **Yandex Music** and **Spotify** (`PlaybackState.CustomAction` + `Rating` support with live liked-state detection).
 - **EN:** Pinned permanent **Static IP `192.168.0.210`** specifically for home Wi-Fi SSID `"Sofia"` via `WifiManager` (leaving mobile hotspots on `DHCP`).

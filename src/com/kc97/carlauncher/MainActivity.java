@@ -509,11 +509,11 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         int outerPad = dp(14);
         root.setPadding(outerPad, dp(10), outerPad, outerPad);
 
-        // ===== TOP ROW (64%): Left Car Telemetry (33%) + Right Pure Native Map (67%) =====
+        // ===== TOP ROW (60%): Left Car Telemetry (33%) + Right Pure Native Map (67%) =====
         LinearLayout topRow = new LinearLayout(this);
         topRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams topRowLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 64f);
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 60f);
         topRowLp.bottomMargin = dp(12);
 
         View carCard = buildCarCard();
@@ -527,19 +527,19 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
 
         root.addView(topRow, topRowLp);
 
-        // ===== BOTTOM ROW (36%): Left Hotkey Dock (55%) + Right 3-Tab Media Widget (45%) =====
+        // ===== BOTTOM ROW (40%): Left Hotkey Dock (51%) + Right 3-Tab Media Widget (49%) =====
         LinearLayout bottomRow = new LinearLayout(this);
         bottomRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams bottomRowLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 36f);
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 40f);
 
         View dockCard = buildDockCard();
-        LinearLayout.LayoutParams dockLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 55f);
+        LinearLayout.LayoutParams dockLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 51f);
         dockLp.rightMargin = dp(12);
         bottomRow.addView(dockCard, dockLp);
 
         View mediaCard = buildMediaCard();
-        LinearLayout.LayoutParams mediaLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 45f);
+        LinearLayout.LayoutParams mediaLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 49f);
         bottomRow.addView(mediaCard, mediaLp);
 
         root.addView(bottomRow, bottomRowLp);
@@ -961,35 +961,32 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
 
         LinearLayout.LayoutParams tabsLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tabsLp.bottomMargin = dp(10);
+        tabsLp.bottomMargin = dp(7);
         card.addView(tabs, tabsLp);
 
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.HORIZONTAL);
-        body.setGravity(Gravity.CENTER_VERTICAL);
+        // Compact Track Header Row: Rounded Cover + Title/Artist + Playlist Pill
+        LinearLayout trackHeader = new LinearLayout(this);
+        trackHeader.setOrientation(LinearLayout.HORIZONTAL);
+        trackHeader.setGravity(Gravity.CENTER_VERTICAL);
 
         ivCover = new ImageView(this);
         ivCover.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        ivCover.setBackground(makeCardDrawable("#1A2333", "#2A3A52", 14));
+        ivCover.setBackground(makeCardDrawable("#1A2333", "#2A3A52", 12));
         ivCover.setClipToOutline(true);
         ivCover.setOutlineProvider(new ViewOutlineProvider() {
             @Override
             public void getOutline(View view, Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(14));
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(12));
             }
         });
         ivCover.setOnClickListener(v -> openSelectedMediaApp());
-        LinearLayout.LayoutParams coverLp = new LinearLayout.LayoutParams(dp(86), dp(86));
-        coverLp.rightMargin = dp(14);
-        body.addView(ivCover, coverLp);
+        LinearLayout.LayoutParams coverLp = new LinearLayout.LayoutParams(dp(54), dp(54));
+        coverLp.rightMargin = dp(12);
+        trackHeader.addView(ivCover, coverLp);
 
-        LinearLayout rightCol = new LinearLayout(this);
-        rightCol.setOrientation(LinearLayout.VERTICAL);
-        rightCol.setGravity(Gravity.CENTER_VERTICAL);
-
-        LinearLayout titleRow = new LinearLayout(this);
-        titleRow.setOrientation(LinearLayout.HORIZONTAL);
-        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout metaCol = new LinearLayout(this);
+        metaCol.setOrientation(LinearLayout.VERTICAL);
+        metaCol.setGravity(Gravity.CENTER_VERTICAL);
 
         tvTrackTitle = new TextView(this);
         tvTrackTitle.setText("Яндекс Музыка");
@@ -1002,22 +999,7 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
             if (!TAB_BLUETOOTH.equals(selectedMediaTab)) showMediaPlaylistDialog();
             else openSelectedMediaApp();
         });
-        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        titleLp.rightMargin = dp(6);
-        titleRow.addView(tvTrackTitle, titleLp);
-
-        btnPlaylist = new TextView(this);
-        btnPlaylist.setText("☰ Плейлист");
-        btnPlaylist.setTextColor(Color.parseColor("#E2E8F0"));
-        btnPlaylist.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        btnPlaylist.getPaint().setFakeBoldText(true);
-        btnPlaylist.setSingleLine(true);
-        btnPlaylist.setPadding(dp(9), dp(4), dp(9), dp(4));
-        btnPlaylist.setBackground(makeCardDrawable("#1B2536", "#334155", 9));
-        btnPlaylist.setOnClickListener(v -> showMediaPlaylistDialog());
-        titleRow.addView(btnPlaylist);
-
-        rightCol.addView(titleRow);
+        metaCol.addView(tvTrackTitle);
 
         tvTrackArtist = new TextView(this);
         tvTrackArtist.setText("Нажмите ▶ для запуска");
@@ -1029,78 +1011,110 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
             if (!TAB_BLUETOOTH.equals(selectedMediaTab)) showMediaPlaylistDialog();
             else openSelectedMediaApp();
         });
-        LinearLayout.LayoutParams artistLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        artistLp.bottomMargin = dp(10);
-        rightCol.addView(tvTrackArtist, artistLp);
-
-        LinearLayout controls = new LinearLayout(this);
-        controls.setOrientation(LinearLayout.HORIZONTAL);
-        controls.setGravity(Gravity.CENTER_VERTICAL);
-
-        btnVolDown = new MediaIconButton(this, MediaIconButton.ICON_MINUS, "#151F30", "#2A3B55", "#93C5FD");
-        attachVolumeRepeat(btnVolDown, -1);
-        LinearLayout.LayoutParams vdLp = new LinearLayout.LayoutParams(0, dp(48), 0.72f);
-        vdLp.rightMargin = dp(5);
-        controls.addView(btnVolDown, vdLp);
-
-        tvMediaVol = new TextView(this);
-        tvMediaVol.setText("🔊 --");
-        tvMediaVol.setGravity(Gravity.CENTER);
-        tvMediaVol.setTextColor(Color.parseColor("#E2E8F0"));
-        tvMediaVol.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        tvMediaVol.getPaint().setFakeBoldText(true);
-        tvMediaVol.setSingleLine(true);
-        tvMediaVol.setBackground(makeCardDrawable("#111826", "#26344B", 12));
-        tvMediaVol.setOnClickListener(v -> toggleMediaMute());
-        LinearLayout.LayoutParams mvLp = new LinearLayout.LayoutParams(0, dp(48), 0.86f);
-        mvLp.rightMargin = dp(5);
-        controls.addView(tvMediaVol, mvLp);
-
-        btnVolUp = new MediaIconButton(this, MediaIconButton.ICON_PLUS, "#151F30", "#2A3B55", "#93C5FD");
-        attachVolumeRepeat(btnVolUp, +1);
-        LinearLayout.LayoutParams vuLp = new LinearLayout.LayoutParams(0, dp(48), 0.72f);
-        vuLp.rightMargin = dp(9);
-        controls.addView(btnVolUp, vuLp);
-
-        btnPrev = new MediaIconButton(this, MediaIconButton.ICON_PREV, "#1B2536", "#2D3D56", "#E2E8F0");
-        btnPrev.setOnClickListener(v -> onMediaPrev());
-        LinearLayout.LayoutParams prevLp = new LinearLayout.LayoutParams(0, dp(48), 0.92f);
-        prevLp.rightMargin = dp(6);
-        controls.addView(btnPrev, prevLp);
-
-        btnPlayPause = new MediaIconButton(this, MediaIconButton.ICON_PLAY, "#FFCC00", "#FFCC00", "#090C12");
-        btnPlayPause.setOnClickListener(v -> onMediaPlayPause());
-        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(0, dp(48), 1.32f);
-        playLp.rightMargin = dp(6);
-        controls.addView(btnPlayPause, playLp);
-
-        btnNext = new MediaIconButton(this, MediaIconButton.ICON_NEXT, "#1B2536", "#2D3D56", "#E2E8F0");
-        btnNext.setOnClickListener(v -> onMediaNext());
-        LinearLayout.LayoutParams nextLp = new LinearLayout.LayoutParams(0, dp(48), 0.92f);
-        controls.addView(btnNext, nextLp);
-
-        btnLike = new MediaIconButton(this, MediaIconButton.ICON_HEART_OUTLINE, "#1B2536", "#334155", "#E2E8F0");
-        btnLike.setOnClickListener(v -> onMediaLike());
-        LinearLayout.LayoutParams likeLp = new LinearLayout.LayoutParams(0, dp(48), 0.82f);
-        likeLp.leftMargin = dp(8);
-        controls.addView(btnLike, likeLp);
-
-        rightCol.addView(controls);
+        metaCol.addView(tvTrackArtist);
 
         tvPermHint = new TextView(this);
         tvPermHint.setText("Нажмите, чтобы разрешить чтение треков");
         tvPermHint.setTextColor(Color.parseColor("#F59E0B"));
         tvPermHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        tvPermHint.setPadding(0, dp(4), 0, 0);
         tvPermHint.setVisibility(View.GONE);
         tvPermHint.setOnClickListener(v -> {
             try { startActivity(new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")); } catch (Throwable ignored) {}
         });
-        rightCol.addView(tvPermHint);
+        metaCol.addView(tvPermHint);
 
-        body.addView(rightCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        card.addView(body, new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        metaLp.rightMargin = dp(8);
+        trackHeader.addView(metaCol, metaLp);
+
+        btnPlaylist = new TextView(this);
+        btnPlaylist.setText("☰ Плейлист");
+        btnPlaylist.setTextColor(Color.parseColor("#E2E8F0"));
+        btnPlaylist.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        btnPlaylist.getPaint().setFakeBoldText(true);
+        btnPlaylist.setSingleLine(true);
+        btnPlaylist.setGravity(Gravity.CENTER);
+        btnPlaylist.setPadding(dp(12), dp(9), dp(12), dp(9));
+        btnPlaylist.setBackground(makeCardDrawable("#1B2536", "#334155", 11));
+        btnPlaylist.setOnClickListener(v -> showMediaPlaylistDialog());
+        trackHeader.addView(btnPlaylist);
+
+        LinearLayout.LayoutParams headerLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        headerLp.bottomMargin = dp(8);
+        card.addView(trackHeader, headerLp);
+
+        // Full-Width 2-Row Oversized Button Deck (fills all remaining vertical & horizontal space!)
+        LinearLayout deck = new LinearLayout(this);
+        deck.setOrientation(LinearLayout.VERTICAL);
+
+        // Row 1 (Tall primary transport + Like): [ |◀ ]  [  ▶ / ⏸  ]  [ ▶| ]  [ ♥ ]
+        LinearLayout transportRow = new LinearLayout(this);
+        transportRow.setOrientation(LinearLayout.HORIZONTAL);
+        transportRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        btnPrev = new MediaIconButton(this, MediaIconButton.ICON_PREV, "#1B2536", "#2D3D56", "#E2E8F0");
+        btnPrev.setOnClickListener(v -> onMediaPrev());
+        LinearLayout.LayoutParams prevLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.0f);
+        prevLp.rightMargin = dp(8);
+        transportRow.addView(btnPrev, prevLp);
+
+        btnPlayPause = new MediaIconButton(this, MediaIconButton.ICON_PLAY, "#FFCC00", "#FFCC00", "#090C12");
+        btnPlayPause.setOnClickListener(v -> onMediaPlayPause());
+        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.38f);
+        playLp.rightMargin = dp(8);
+        transportRow.addView(btnPlayPause, playLp);
+
+        btnNext = new MediaIconButton(this, MediaIconButton.ICON_NEXT, "#1B2536", "#2D3D56", "#E2E8F0");
+        btnNext.setOnClickListener(v -> onMediaNext());
+        LinearLayout.LayoutParams nextLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.0f);
+        transportRow.addView(btnNext, nextLp);
+
+        btnLike = new MediaIconButton(this, MediaIconButton.ICON_HEART_OUTLINE, "#1B2536", "#334155", "#E2E8F0");
+        btnLike.setOnClickListener(v -> onMediaLike());
+        LinearLayout.LayoutParams likeLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.85f);
+        likeLp.leftMargin = dp(8);
+        transportRow.addView(btnLike, likeLp);
+
+        LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.18f);
+        trLp.bottomMargin = dp(7);
+        deck.addView(transportRow, trLp);
+
+        // Row 2 (Full-width Volume Rocker): [    −    ]  [ 🔊 11 ]  [    +    ]
+        LinearLayout volRow = new LinearLayout(this);
+        volRow.setOrientation(LinearLayout.HORIZONTAL);
+        volRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        btnVolDown = new MediaIconButton(this, MediaIconButton.ICON_MINUS, "#151F30", "#2A3B55", "#93C5FD");
+        attachVolumeRepeat(btnVolDown, -1);
+        LinearLayout.LayoutParams vdLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.18f);
+        vdLp.rightMargin = dp(8);
+        volRow.addView(btnVolDown, vdLp);
+
+        tvMediaVol = new TextView(this);
+        tvMediaVol.setText("🔊 --");
+        tvMediaVol.setGravity(Gravity.CENTER);
+        tvMediaVol.setTextColor(Color.parseColor("#E2E8F0"));
+        tvMediaVol.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        tvMediaVol.getPaint().setFakeBoldText(true);
+        tvMediaVol.setSingleLine(true);
+        tvMediaVol.setBackground(makeCardDrawable("#111826", "#26344B", 13));
+        tvMediaVol.setOnClickListener(v -> toggleMediaMute());
+        LinearLayout.LayoutParams mvLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.82f);
+        mvLp.rightMargin = dp(8);
+        volRow.addView(tvMediaVol, mvLp);
+
+        btnVolUp = new MediaIconButton(this, MediaIconButton.ICON_PLUS, "#151F30", "#2A3B55", "#93C5FD");
+        attachVolumeRepeat(btnVolUp, +1);
+        LinearLayout.LayoutParams vuLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.18f);
+        volRow.addView(btnVolUp, vuLp);
+
+        LinearLayout.LayoutParams vrLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.88f);
+        deck.addView(volRow, vrLp);
+
+        card.addView(deck, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         refreshMediaUi();

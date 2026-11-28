@@ -63,7 +63,7 @@ public class MediaIconButton extends View {
 
         float cx = w * 0.5f;
         float cy = h * 0.5f;
-        float s = Math.min(w, h) * 0.24f;
+        float s = Math.min(w, h) * 0.27f;
 
         paint.setColor(fgColor);
         paint.setStyle(Paint.Style.FILL);
