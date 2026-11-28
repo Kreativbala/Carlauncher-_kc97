@@ -15,8 +15,13 @@ public class MediaIconButton extends View {
     public static final int ICON_PLAY = 1;
     public static final int ICON_PAUSE = 2;
     public static final int ICON_NEXT = 3;
+    public static final int ICON_MINUS = 4;
+    public static final int ICON_PLUS = 5;
+    public static final int ICON_HEART_OUTLINE = 6;
+    public static final int ICON_HEART_FILLED = 7;
 
     private int iconType;
+    private int fgColor;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
     private final RectF rect = new RectF();
@@ -24,8 +29,6 @@ public class MediaIconButton extends View {
     public MediaIconButton(Context context, int iconType, String bgHex, String strokeHex, String fgHex) {
         super(context);
         this.iconType = iconType;
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(Color.parseColor(fgHex));
         setColors(bgHex, strokeHex, fgHex);
         setClickable(true);
         setFocusable(true);
@@ -41,12 +44,13 @@ public class MediaIconButton extends View {
     public void setColors(String bgHex, String strokeHex, String fgHex) {
         GradientDrawable gd = new GradientDrawable();
         gd.setColor(Color.parseColor(bgHex));
-        int r = Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 14, getResources().getDisplayMetrics()));
+        int r = Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 13, getResources().getDisplayMetrics()));
         int st = Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 1, getResources().getDisplayMetrics()));
         gd.setCornerRadius(r);
         gd.setStroke(st, Color.parseColor(strokeHex));
         setBackground(gd);
-        paint.setColor(Color.parseColor(fgHex));
+        fgColor = Color.parseColor(fgHex);
+        paint.setColor(fgColor);
         invalidate();
     }
 
@@ -61,6 +65,8 @@ public class MediaIconButton extends View {
         float cy = h * 0.5f;
         float s = Math.min(w, h) * 0.24f;
 
+        paint.setColor(fgColor);
+        paint.setStyle(Paint.Style.FILL);
         path.reset();
         switch (iconType) {
             case ICON_PLAY: {
@@ -107,6 +113,43 @@ public class MediaIconButton extends View {
                 path.lineTo(rightX - barW - s * 0.10f, cy);
                 path.lineTo(cx - s * 0.88f, cy + barH);
                 path.close();
+                canvas.drawPath(path, paint);
+                break;
+            }
+            case ICON_MINUS: {
+                float hw = s * 0.85f;
+                float hh = s * 0.20f;
+                rect.set(cx - hw, cy - hh, cx + hw, cy + hh);
+                canvas.drawRoundRect(rect, hh, hh, paint);
+                break;
+            }
+            case ICON_PLUS: {
+                float hw = s * 0.85f;
+                float hh = s * 0.20f;
+                rect.set(cx - hw, cy - hh, cx + hw, cy + hh);
+                canvas.drawRoundRect(rect, hh, hh, paint);
+                rect.set(cx - hh, cy - hw, cx + hh, cy + hw);
+                canvas.drawRoundRect(rect, hh, hh, paint);
+                break;
+            }
+            case ICON_HEART_OUTLINE:
+            case ICON_HEART_FILLED: {
+                float hs = s * 1.02f;
+                path.moveTo(cx, cy + hs * 0.88f);
+                path.cubicTo(cx - hs * 1.32f, cy + hs * 0.10f,
+                        cx - hs * 1.18f, cy - hs * 0.92f,
+                        cx, cy - hs * 0.34f);
+                path.cubicTo(cx + hs * 1.18f, cy - hs * 0.92f,
+                        cx + hs * 1.32f, cy + hs * 0.10f,
+                        cx, cy + hs * 0.88f);
+                path.close();
+                if (iconType == ICON_HEART_OUTLINE) {
+                    paint.setStyle(Paint.Style.STROKE);
+                    float sw = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 2.1f, getResources().getDisplayMetrics());
+                    paint.setStrokeWidth(sw);
+                    paint.setStrokeJoin(Paint.Join.ROUND);
+                    paint.setStrokeCap(Paint.Cap.ROUND);
+                }
                 canvas.drawPath(path, paint);
                 break;
             }

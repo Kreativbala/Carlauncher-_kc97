@@ -22,6 +22,8 @@ import android.location.LocationListener;
 import android.location.LocationManager;
 import android.media.AudioManager;
 import android.net.Uri;
+import android.net.wifi.WifiConfiguration;
+import android.net.wifi.WifiManager;
 import android.os.BatteryManager;
 import android.os.Bundle;
 import android.os.Handler;
@@ -33,6 +35,7 @@ import android.text.TextUtils;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
@@ -153,10 +156,15 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
     private TextView tvTrackTitle;
     private TextView tvTrackArtist;
     private TextView btnPlaylist;
+    private MediaIconButton btnVolDown;
+    private TextView tvMediaVol;
+    private MediaIconButton btnVolUp;
     private MediaIconButton btnPrev;
     private MediaIconButton btnPlayPause;
     private MediaIconButton btnNext;
+    private MediaIconButton btnLike;
     private TextView tvPermHint;
+    private int savedVolumeBeforeMute = 7;
 
     // Bluetooth music live state (from KteBluetooth broadcasts)
     private String btTrackName = "";
@@ -375,12 +383,123 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
             try {
                 String bootCmd = "echo 25 > /proc/sys/vm/swappiness; "
                         + "setprop persist.adb.tcp.port 5555 2>/dev/null; "
+                        + "settings put system FloatBar 0 2>/dev/null; "
+                        + "pm disable-user --user 0 com.kte.floatbar >/dev/null 2>&1; "
                         + "grep -q com.kc97.carlauncher /ksys/etc/accwhitelist.conf 2>/dev/null || echo com.kc97.carlauncher >> /ksys/etc/accwhitelist.conf; "
                         + "grep -q com.kc97.carlauncher /ksys/etc/recentlist.conf 2>/dev/null || echo com.kc97.carlauncher >> /ksys/etc/recentlist.conf";
                 Process p = Runtime.getRuntime().exec(new String[]{"su", "0", "sh", "-c", bootCmd});
                 p.waitFor();
             } catch (Throwable ignored) {}
+            ensureHomeWifiStaticIp();
         }).start();
+    }
+
+    /**
+     * Permanently configures static IP 192.168.0.210/24 (gateway 192.168.0.1, DNS 192.168.0.1 + 8.8.8.8)
+     * ONLY for home Wi-Fi SSID "Sofia" (owned by UID 1000 system), leaving mobile hotspots on DHCP!
+     */
+    private void ensureHomeWifiStaticIp() {
+        try {
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                List<WifiConfiguration> list = wm.getConfiguredNetworks();
+                if (list != null) {
+                    for (WifiConfiguration cfg : list) {
+                        if (cfg != null && cfg.SSID != null && "Sofia".equalsIgnoreCase(cfg.SSID.replace("\"", "").trim())) {
+                            Object curIpCfg = cfg.getClass().getMethod("getIpConfiguration").invoke(cfg);
+                            if (curIpCfg != null && curIpCfg.toString().contains("STATIC") && curIpCfg.toString().contains("192.168.0.210")) {
+                                return; // Already permanently pinned!
+                            }
+                        }
+                    }
+                }
+            }
+            String apkPath = getApplicationInfo().sourceDir;
+            String cmd = "CLASSPATH=" + apkPath + " app_process /system/bin com.kc97.carlauncher.MainActivity --pin-static-wifi";
+            Process p = Runtime.getRuntime().exec(new String[]{"su", "1000", "sh", "-c", cmd});
+            p.waitFor();
+        } catch (Throwable e) {
+            Log.w("KC97_WIFI", "Static IP setup note: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Invoked via `su 1000 app_process` so Binder.getCallingUid() == 1000 (android.uid.system, owner of SSID "Sofia").
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static void main(String[] args) {
+        try {
+            android.os.IBinder b = (android.os.IBinder) Class.forName("android.os.ServiceManager")
+                    .getMethod("getService", String.class).invoke(null, "wifi");
+            if (b == null) return;
+            Object iwm = Class.forName("android.net.wifi.IWifiManager$Stub")
+                    .getMethod("asInterface", android.os.IBinder.class).invoke(null, b);
+
+            Object slice = null;
+            for (java.lang.reflect.Method m : iwm.getClass().getMethods()) {
+                if ("getConfiguredNetworks".equals(m.getName())) {
+                    slice = (m.getParameterTypes().length == 0) ? m.invoke(iwm) : m.invoke(iwm, "android");
+                    break;
+                }
+            }
+            if (slice == null) return;
+            List<WifiConfiguration> configs = (slice instanceof List)
+                    ? (List<WifiConfiguration>) slice
+                    : (List<WifiConfiguration>) slice.getClass().getMethod("getList").invoke(slice);
+            if (configs == null) return;
+
+            for (WifiConfiguration cfg : configs) {
+                if (cfg == null || cfg.SSID == null) continue;
+                if (!"Sofia".equalsIgnoreCase(cfg.SSID.replace("\"", "").trim())) continue;
+
+                java.net.InetAddress ip = java.net.InetAddress.getByName("192.168.0.210");
+                java.net.InetAddress gw = java.net.InetAddress.getByName("192.168.0.1");
+                java.net.InetAddress dns1 = java.net.InetAddress.getByName("192.168.0.1");
+                java.net.InetAddress dns2 = java.net.InetAddress.getByName("8.8.8.8");
+
+                Class<?> linkAddrCls = Class.forName("android.net.LinkAddress");
+                Object linkAddr = linkAddrCls.getConstructor(java.net.InetAddress.class, int.class).newInstance(ip, 24);
+
+                Class<?> staticCls = Class.forName("android.net.StaticIpConfiguration");
+                Object staticCfg = staticCls.getConstructor().newInstance();
+                staticCls.getField("ipAddress").set(staticCfg, linkAddr);
+                staticCls.getField("gateway").set(staticCfg, gw);
+                java.util.ArrayList<java.net.InetAddress> dnsList =
+                        (java.util.ArrayList<java.net.InetAddress>) staticCls.getField("dnsServers").get(staticCfg);
+                dnsList.clear();
+                dnsList.add(dns1);
+                dnsList.add(dns2);
+
+                Class<?> ipCfgCls = Class.forName("android.net.IpConfiguration");
+                Object ipCfg = ipCfgCls.getConstructor().newInstance();
+                Class<? extends Enum> ipAssignCls = (Class<? extends Enum>) Class.forName("android.net.IpConfiguration$IpAssignment");
+                Class<? extends Enum> proxyCls = (Class<? extends Enum>) Class.forName("android.net.IpConfiguration$ProxySettings");
+                ipCfgCls.getMethod("setIpAssignment", ipAssignCls).invoke(ipCfg, Enum.valueOf(ipAssignCls, "STATIC"));
+                ipCfgCls.getMethod("setProxySettings", proxyCls).invoke(ipCfg, Enum.valueOf(proxyCls, "NONE"));
+                ipCfgCls.getMethod("setStaticIpConfiguration", staticCls).invoke(ipCfg, staticCfg);
+
+                cfg.getClass().getMethod("setIpConfiguration", ipCfgCls).invoke(cfg, ipCfg);
+
+                Object res = -1;
+                for (java.lang.reflect.Method m : iwm.getClass().getMethods()) {
+                    if ("addOrUpdateNetwork".equals(m.getName())) {
+                        res = (m.getParameterTypes().length == 1) ? m.invoke(iwm, cfg) : m.invoke(iwm, cfg, "android");
+                        break;
+                    }
+                }
+                for (java.lang.reflect.Method m : iwm.getClass().getMethods()) {
+                    if ("saveConfiguration".equals(m.getName())) {
+                        if (m.getParameterTypes().length == 0) m.invoke(iwm);
+                        else m.invoke(iwm, "android");
+                        break;
+                    }
+                }
+                Log.i("KC97_WIFI", "UID 1000 pinned static IP 192.168.0.210 for Sofia -> netId=" + res);
+                return;
+            }
+        } catch (Throwable e) {
+            Log.w("KC97_WIFI", "UID 1000 static IP error: " + e.getMessage());
+        }
     }
 
     private View buildRootLayout() {
@@ -919,22 +1038,53 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         controls.setOrientation(LinearLayout.HORIZONTAL);
         controls.setGravity(Gravity.CENTER_VERTICAL);
 
+        btnVolDown = new MediaIconButton(this, MediaIconButton.ICON_MINUS, "#151F30", "#2A3B55", "#93C5FD");
+        attachVolumeRepeat(btnVolDown, -1);
+        LinearLayout.LayoutParams vdLp = new LinearLayout.LayoutParams(0, dp(48), 0.72f);
+        vdLp.rightMargin = dp(5);
+        controls.addView(btnVolDown, vdLp);
+
+        tvMediaVol = new TextView(this);
+        tvMediaVol.setText("🔊 --");
+        tvMediaVol.setGravity(Gravity.CENTER);
+        tvMediaVol.setTextColor(Color.parseColor("#E2E8F0"));
+        tvMediaVol.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tvMediaVol.getPaint().setFakeBoldText(true);
+        tvMediaVol.setSingleLine(true);
+        tvMediaVol.setBackground(makeCardDrawable("#111826", "#26344B", 12));
+        tvMediaVol.setOnClickListener(v -> toggleMediaMute());
+        LinearLayout.LayoutParams mvLp = new LinearLayout.LayoutParams(0, dp(48), 0.86f);
+        mvLp.rightMargin = dp(5);
+        controls.addView(tvMediaVol, mvLp);
+
+        btnVolUp = new MediaIconButton(this, MediaIconButton.ICON_PLUS, "#151F30", "#2A3B55", "#93C5FD");
+        attachVolumeRepeat(btnVolUp, +1);
+        LinearLayout.LayoutParams vuLp = new LinearLayout.LayoutParams(0, dp(48), 0.72f);
+        vuLp.rightMargin = dp(9);
+        controls.addView(btnVolUp, vuLp);
+
         btnPrev = new MediaIconButton(this, MediaIconButton.ICON_PREV, "#1B2536", "#2D3D56", "#E2E8F0");
         btnPrev.setOnClickListener(v -> onMediaPrev());
-        LinearLayout.LayoutParams prevLp = new LinearLayout.LayoutParams(0, dp(48), 1f);
-        prevLp.rightMargin = dp(8);
+        LinearLayout.LayoutParams prevLp = new LinearLayout.LayoutParams(0, dp(48), 0.92f);
+        prevLp.rightMargin = dp(6);
         controls.addView(btnPrev, prevLp);
 
         btnPlayPause = new MediaIconButton(this, MediaIconButton.ICON_PLAY, "#FFCC00", "#FFCC00", "#090C12");
         btnPlayPause.setOnClickListener(v -> onMediaPlayPause());
-        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(0, dp(48), 1.35f);
-        playLp.rightMargin = dp(8);
+        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(0, dp(48), 1.32f);
+        playLp.rightMargin = dp(6);
         controls.addView(btnPlayPause, playLp);
 
         btnNext = new MediaIconButton(this, MediaIconButton.ICON_NEXT, "#1B2536", "#2D3D56", "#E2E8F0");
         btnNext.setOnClickListener(v -> onMediaNext());
-        LinearLayout.LayoutParams nextLp = new LinearLayout.LayoutParams(0, dp(48), 1f);
+        LinearLayout.LayoutParams nextLp = new LinearLayout.LayoutParams(0, dp(48), 0.92f);
         controls.addView(btnNext, nextLp);
+
+        btnLike = new MediaIconButton(this, MediaIconButton.ICON_HEART_OUTLINE, "#1B2536", "#334155", "#E2E8F0");
+        btnLike.setOnClickListener(v -> onMediaLike());
+        LinearLayout.LayoutParams likeLp = new LinearLayout.LayoutParams(0, dp(48), 0.82f);
+        likeLp.leftMargin = dp(8);
+        controls.addView(btnLike, likeLp);
 
         rightCol.addView(controls);
 
@@ -1006,6 +1156,73 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         }
     }
 
+    private void attachVolumeRepeat(View btn, final int dir) {
+        final Runnable repeater = new Runnable() {
+            @Override
+            public void run() {
+                if (btn.isPressed()) {
+                    adjustMediaVolume(dir);
+                    handler.postDelayed(this, 135L);
+                }
+            }
+        };
+        btn.setOnTouchListener((v, ev) -> {
+            int a = ev.getActionMasked();
+            if (a == MotionEvent.ACTION_DOWN) {
+                v.setPressed(true);
+                adjustMediaVolume(dir);
+                handler.removeCallbacks(repeater);
+                handler.postDelayed(repeater, 380L);
+                return true;
+            } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                v.setPressed(false);
+                handler.removeCallbacks(repeater);
+                return true;
+            }
+            return false;
+        });
+    }
+
+    private void adjustMediaVolume(int dir) {
+        if (audioManager == null) return;
+        try {
+            audioManager.adjustStreamVolume(
+                    AudioManager.STREAM_MUSIC,
+                    dir > 0 ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER,
+                    AudioManager.FLAG_SHOW_UI);
+            updateVolumeBadge();
+        } catch (Throwable ignored) {}
+    }
+
+    private void toggleMediaMute() {
+        if (audioManager == null) return;
+        try {
+            int cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+            if (cur > 0) {
+                savedVolumeBeforeMute = cur;
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 0, AudioManager.FLAG_SHOW_UI);
+            } else {
+                int target = savedVolumeBeforeMute > 0 ? savedVolumeBeforeMute : 7;
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, AudioManager.FLAG_SHOW_UI);
+            }
+            updateVolumeBadge();
+        } catch (Throwable ignored) {}
+    }
+
+    private void onMediaLike() {
+        if (TAB_BLUETOOTH.equals(selectedMediaTab)) return;
+        int res = CarMediaListenerService.toggleLike(this, selectedMediaTab);
+        String appName = TAB_SPOTIFY.equals(selectedMediaTab) ? "Spotify" : "Яндекс Музыка";
+        if (res == 1) {
+            Toast.makeText(this, "❤️ Добавлено в любимые (" + appName + ")", Toast.LENGTH_SHORT).show();
+        } else if (res == 0) {
+            Toast.makeText(this, "💔 Убрано из любимых (" + appName + ")", Toast.LENGTH_SHORT).show();
+        } else {
+            Toast.makeText(this, "Запустите трек в " + appName + ", чтобы поставить ♥", Toast.LENGTH_SHORT).show();
+        }
+        refreshMediaUi();
+    }
+
     private void onMediaPrev() {
         if (TAB_BLUETOOTH.equals(selectedMediaTab)) {
             new Thread(() -> ObdBridgeManager.sendGocSerialCmd("AT#ME"), "BT-Prev").start();
@@ -1038,6 +1255,7 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         if (isBt) {
             tvPermHint.setVisibility(View.GONE);
             if (btnPlaylist != null) btnPlaylist.setVisibility(View.GONE);
+            if (btnLike != null) btnLike.setVisibility(View.GONE);
             setAppIconCover("com.kte.bluetooth");
             String title = !btTrackName.isEmpty() ? btTrackName : "Bluetooth Музыка";
             String sub = !btArtistName.isEmpty() ? btArtistName
@@ -1052,8 +1270,20 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         if (btnPlaylist != null) {
             btnPlaylist.setVisibility(View.VISIBLE);
         }
+        if (btnLike != null) {
+            btnLike.setVisibility(View.VISIBLE);
+        }
 
         CarMediaListenerService.TrackInfo info = CarMediaListenerService.getTrackInfo(this, selectedMediaTab);
+        if (btnLike != null) {
+            if (info.isLiked) {
+                btnLike.setIconType(MediaIconButton.ICON_HEART_FILLED);
+                btnLike.setColors("#4C1124", "#FB7185", "#FF3B6B");
+            } else {
+                btnLike.setIconType(MediaIconButton.ICON_HEART_OUTLINE);
+                btnLike.setColors("#1B2536", "#334155", "#E2E8F0");
+            }
+        }
         boolean permGrantedInSettings = false;
         try {
             String enabled = Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners");
@@ -1160,10 +1390,16 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
     }
 
     private void updateVolumeBadge() {
-        if (audioManager == null || tvVolume == null) return;
+        if (audioManager == null) return;
         try {
             int vol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
-            tvVolume.setText(vol == 0 ? "🔇 0" : ("🔊 " + vol));
+            if (vol > 0) savedVolumeBeforeMute = vol;
+            String label = vol == 0 ? "🔇 0" : ("🔊 " + vol);
+            if (tvVolume != null) tvVolume.setText(label);
+            if (tvMediaVol != null) {
+                tvMediaVol.setText(label);
+                tvMediaVol.setTextColor(Color.parseColor(vol == 0 ? "#FB7185" : "#E2E8F0"));
+            }
         } catch (Throwable ignored) {}
     }
 

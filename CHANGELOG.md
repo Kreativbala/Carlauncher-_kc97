@@ -1,6 +1,14 @@
 # Changelog / История изменений
 
-## [2.6] — 2026-11-28 (Current Stable / Текущая стабильная)
+## [2.7] — 2026-11-28 (Current Stable / Текущая стабильная)
+- **EN:** Added dedicated **Volume Controls (`−` / `🔊 N` / `+`)** with hold-to-repeat and 1-tap Mute directly inside the Media Card, and cleanly disabled the obstructive white `KteAutoFloatBar` (`com.kte.floatbar`) circle over the map.
+- **EN:** Added native 1-tap **Like / Favorite Heart Button (`♡` / `♥`)** for **Yandex Music** and **Spotify** (`PlaybackState.CustomAction` + `Rating` support with live liked-state detection).
+- **EN:** Pinned permanent **Static IP `192.168.0.210`** specifically for home Wi-Fi SSID `"Sofia"` via `WifiManager` (leaving mobile hotspots on `DHCP`).
+- **RU:** В карточку музыки выведены удобные **кнопки громкости (`−` / `🔊 N` / `+`)** с автоповтором при удержании и быстрым Mute по нажатию на цифру; белый плавающий кружок `KteAutoFloatBar` убран с карты.
+- **RU:** Добавлена кнопка **Лайк (`♡` / `♥`)** для **Яндекс Музыки** и **Spotify** — ставит/снимает «Мне нравится» и «Добавить в коллекцию» прямо с главного экрана и подсвечивается красным сердечком на любимых треках.
+- **RU:** Закреплён постоянный **статический IP `192.168.0.210`** для домашней сети `"Sofia"` (при раздаче интернета с телефона в дороге сохраняется обычный `DHCP`).
+
+## [2.6] — 2026-11-28
 - **EN:** Eliminated **dual-thread `/dev/socket/goc_spp` race (`410C... STOPPED >`)**: caught live on running Honda Stream ECU (`843 RPM`) — when MediaTek's 4G modem registered `mcc|mnc`, `MainActivity` was recreated while `CarMediaListenerService` kept the process alive, spawning a second concurrent `OBD-Poller` thread that interrupted ISO 9141-2 reads with `STOPPED`. Added process-wide `ObdBridgeManager` single-instance lock (`stopAndJoin()`), full `mcc|mnc|density|smallestScreenSize` `configChanges` in `AndroidManifest.xml`, valid-hex-first PID parsing, and clean `ACTION_SCREEN_OFF` (`onAccSleep`) socket close.
 - **EN:** Added `/ksys/etc/recentlist.conf` protection, automatic `persist.adb.tcp.port=5555` persistence, race-free `CarMediaListenerService` rebind, and `su 0 dumpsys media_session` fallback.
 - **RU:** Устранён конфликт двух потоков `OBD-Poller` (`410C0D2C STOPPED >`), пойманный вживую на заведённой машине (`843 об/мин`): при регистрации 4G SIM (`mcc|mnc`) система пересоздавала `MainActivity` в живом процессе и запускала второй поток поверх первого, сбивая чтение ЭБУ Honda. Добавлена строгая блокировка единственного экземпляра `ObdBridgeManager` (`stopAndJoin()`), защита `mcc|mnc` в `AndroidManifest.xml`, приоритетный парсинг валидных байт PID и чистое закрытие сокета при уходе в сон (`ACTION_SCREEN_OFF`).

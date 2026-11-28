@@ -13,6 +13,7 @@ import android.graphics.drawable.Icon;
 import android.media.AudioManager;
 import android.media.MediaDescription;
 import android.media.MediaMetadata;
+import android.media.Rating;
 import android.media.session.MediaController;
 import android.media.session.MediaSession;
 import android.media.session.MediaSessionManager;
@@ -33,6 +34,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 public class CarMediaListenerService extends NotificationListenerService {
@@ -53,6 +55,8 @@ public class CarMediaListenerService extends NotificationListenerService {
         public boolean playing;
         public boolean hasSession;
         public boolean fromSavedCache;
+        public boolean isLiked;
+        public boolean canLike;
     }
 
     public static class QueueEntry {
@@ -76,6 +80,9 @@ public class CarMediaListenerService extends NotificationListenerService {
     private static volatile long lastDumpsysPollMs = 0L;
     private static volatile boolean dumpsysPollRunning = false;
     private static volatile String activeMediaButtonPkg = null;
+    private static volatile String optimisticLikedKey = null;
+    private static volatile boolean optimisticLikedVal = false;
+    private static volatile long optimisticLikedUntilMs = 0L;
 
     // Fallback broadcast/notification/dumpsys cache + rolling track history per player
     private static final Map<String, TrackInfo> fallbackCache = new HashMap<>();
@@ -320,6 +327,9 @@ public class CarMediaListenerService extends NotificationListenerService {
 
                 if (info.title != null && !info.title.isEmpty()) {
                     info.hasSession = true;
+                    PlaybackState.CustomAction likeAct = findLikeCustomAction(state);
+                    info.canLike = (likeAct != null) || (ctrl.getRatingType() != Rating.RATING_NONE);
+                    info.isLiked = computeIsLiked(meta, likeAct, targetPkg, info.title);
                     synchronized (fallbackCache) {
                         recordHistoryLocked(targetPkg, info.title, info.artist);
                     }
@@ -450,6 +460,109 @@ public class CarMediaListenerService extends NotificationListenerService {
                 ctrl.getTransportControls().skipToQueueItem(queueId);
                 return true;
             } catch (Throwable ignored) {}
+        }
+        return false;
+    }
+
+    /**
+     * Toggles native "Like / Add to Collection" on the active Yandex Music or Spotify MediaSession.
+     * @return 1 if now liked, 0 if unliked, -1 if no active MediaController session is available.
+     */
+    public static int toggleLike(Context ctx, String targetPkg) {
+        CarMediaListenerService svc = instance;
+        MediaController ctrl = svc != null ? svc.findController(targetPkg) : null;
+        if (ctrl == null) return -1;
+
+        MediaMetadata meta = ctrl.getMetadata();
+        PlaybackState state = ctrl.getPlaybackState();
+        String title = meta != null ? firstNonEmpty(
+                meta.getString(MediaMetadata.METADATA_KEY_TITLE),
+                meta.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)) : "";
+        PlaybackState.CustomAction likeAct = findLikeCustomAction(state);
+        boolean wasLiked = computeIsLiked(meta, likeAct, targetPkg, title);
+        boolean nextLiked = !wasLiked;
+
+        try {
+            if (likeAct != null) {
+                ctrl.getTransportControls().sendCustomAction(likeAct, likeAct.getExtras());
+                Log.i(TAG, "Sent Like CustomAction to " + targetPkg + ": action=" + likeAct.getAction() + ", name=" + likeAct.getName());
+            } else {
+                int rt = ctrl.getRatingType();
+                if (rt == Rating.RATING_HEART) {
+                    ctrl.getTransportControls().setRating(Rating.newHeartRating(nextLiked));
+                } else if (rt == Rating.RATING_THUMB_UP_DOWN) {
+                    ctrl.getTransportControls().setRating(Rating.newThumbRating(nextLiked));
+                } else {
+                    return -1;
+                }
+            }
+            if (title != null && !title.isEmpty()) {
+                optimisticLikedKey = targetPkg + ":" + title;
+                optimisticLikedVal = nextLiked;
+                optimisticLikedUntilMs = SystemClock.elapsedRealtime() + 4500L;
+            }
+            notifyUi();
+            return nextLiked ? 1 : 0;
+        } catch (Throwable e) {
+            Log.w(TAG, "toggleLike failed: " + e.getMessage());
+            return -1;
+        }
+    }
+
+    private static PlaybackState.CustomAction findLikeCustomAction(PlaybackState st) {
+        if (st == null || st.getCustomActions() == null) return null;
+        for (PlaybackState.CustomAction ca : st.getCustomActions()) {
+            if (ca == null) continue;
+            String id = ca.getAction() != null ? ca.getAction().toLowerCase(Locale.US) : "";
+            String nm = ca.getName() != null ? ca.getName().toString().toLowerCase(Locale.ROOT) : "";
+            if (nm.contains("не нравится") || nm.contains("dislike") || id.contains("dislike") || id.contains("thumb_down")) {
+                continue;
+            }
+            if (nm.contains("нравится")
+                    || nm.contains("коллекц")
+                    || nm.contains("любим")
+                    || nm.contains("избран")
+                    || nm.contains("like")
+                    || nm.contains("favorite")
+                    || nm.contains("heart")
+                    || id.contains("add_to_collection")
+                    || id.contains("remove_from_collection")
+                    || id.contains("like")
+                    || id.contains("heart")
+                    || id.contains("favorite")) {
+                return ca;
+            }
+        }
+        return null;
+    }
+
+    private static boolean computeIsLiked(MediaMetadata meta, PlaybackState.CustomAction likeAct, String pkg, String title) {
+        if (title != null && !title.isEmpty() && SystemClock.elapsedRealtime() < optimisticLikedUntilMs) {
+            if ((pkg + ":" + title).equals(optimisticLikedKey)) {
+                return optimisticLikedVal;
+            }
+        }
+        if (meta != null) {
+            try {
+                Rating ur = meta.getRating(MediaMetadata.METADATA_KEY_USER_RATING);
+                if (ur != null && ur.isRated()) {
+                    if (ur.getRatingStyle() == Rating.RATING_HEART) return ur.hasHeart();
+                    if (ur.getRatingStyle() == Rating.RATING_THUMB_UP_DOWN) return ur.isThumbUp();
+                }
+            } catch (Throwable ignored) {}
+        }
+        if (likeAct != null) {
+            String id = likeAct.getAction() != null ? likeAct.getAction().toLowerCase(Locale.US) : "";
+            String nm = likeAct.getName() != null ? likeAct.getName().toString().toLowerCase(Locale.ROOT) : "";
+            if (id.contains("remove_from_collection") || id.contains("unlike") || id.contains("unsave") || id.contains("heart_off")) {
+                return true;
+            }
+            if ((nm.contains("выбрано") && !nm.contains("не выбрано"))
+                    || nm.contains("удалить")
+                    || nm.contains("убрать")
+                    || nm.contains("добавлено")) {
+                return true;
+            }
         }
         return false;
     }
