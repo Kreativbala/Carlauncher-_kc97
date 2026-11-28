@@ -62,14 +62,20 @@ public class ObdBridgeManager {
     }
 
     private static final Pattern VOLT_PATTERN = Pattern.compile("(\\d{1,2}\\.\\d)");
+    private static final Object INSTANCE_LOCK = new Object();
+    private static ObdBridgeManager activeInstance;
 
     private final SharedPreferences prefs;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private volatile String obdMac;
     private volatile ObdListener listener;
     private volatile boolean running = false;
+    private volatile boolean sleeping = false;
     private volatile boolean externalClientActive = false;
     private volatile float engineVolL;
+    private Thread tcpThread;
+    private Thread pollerThread;
+    private long lastWakeMs = 0L;
 
     private final ObdData latest = new ObdData();
     private ServerSocket tcpServer;
@@ -132,12 +138,22 @@ public class ObdBridgeManager {
     }
 
     public void start() {
-        if (running) return;
-        running = true;
-        startedElapsedMs = SystemClock.elapsedRealtime();
-        notifyListener();
-        new Thread(this::tcpServerLoop, "OBD-TcpBridge").start();
-        new Thread(this::pollLoop, "OBD-Poller").start();
+        synchronized (INSTANCE_LOCK) {
+            if (activeInstance != null && activeInstance != this) {
+                Log.i(TAG, "Stopping previous ObdBridgeManager instance before starting new one");
+                activeInstance.stopAndJoin();
+            }
+            if (running) return;
+            activeInstance = this;
+            running = true;
+            sleeping = false;
+            startedElapsedMs = SystemClock.elapsedRealtime();
+            notifyListener();
+            tcpThread = new Thread(this::tcpServerLoop, "OBD-TcpBridge");
+            pollerThread = new Thread(this::pollLoop, "OBD-Poller");
+            tcpThread.start();
+            pollerThread.start();
+        }
     }
 
     public void stop() {
@@ -145,31 +161,69 @@ public class ObdBridgeManager {
         persistStatsNow();
         closeActiveSpp();
         try { if (tcpServer != null) tcpServer.close(); } catch (Throwable ignored) {}
+        if (pollerThread != null) pollerThread.interrupt();
+        if (tcpThread != null) tcpThread.interrupt();
+    }
+
+    private void stopAndJoin() {
+        stop();
+        try {
+            if (pollerThread != null && pollerThread != Thread.currentThread()) {
+                pollerThread.join(1800);
+            }
+            if (tcpThread != null && tcpThread != Thread.currentThread()) {
+                tcpThread.join(600);
+            }
+        } catch (Throwable ignored) {}
     }
 
     private long startedElapsedMs = 0L;
 
     public void forceReconnect() {
         Log.i(TAG, "Manual/forced OBD reconnect requested");
+        sleeping = false;
         refreshObdMacFromBtConf();
         closeActiveSpp();
+        if (pollerThread != null) pollerThread.interrupt();
     }
 
     public void onActivityResumed() {
+        sleeping = false;
         refreshObdMacFromBtConf();
     }
 
     /**
-     * Called on ACC wake (ACTION_SCREEN_ON): closes any stale sleeping SPP socket so pollLoop immediately reconnects.
+     * Called on ACC sleep (ACTION_SCREEN_OFF): saves stats and cleanly closes SPP so constant-+12V ELM327 never hangs.
+     */
+    public void onAccSleep() {
+        Log.i(TAG, "ACC sleep detected -> saving fuel stats & closing SPP cleanly");
+        sleeping = true;
+        latest.ecuReady = false;
+        latest.connecting = true;
+        persistStatsNow();
+        closeActiveSpp();
+        if (pollerThread != null) pollerThread.interrupt();
+    }
+
+    /**
+     * Called on ACC wake (ACTION_SCREEN_ON): debounced and preserves already-live ECU link!
      */
     public void onAccWake() {
-        if (!externalClientActive) {
+        long now = SystemClock.elapsedRealtime();
+        boolean wasSleeping = sleeping;
+        sleeping = false;
+        if (lastWakeMs > 0L && (now - lastWakeMs) < 20_000L && !wasSleeping) {
+            return;
+        }
+        lastWakeMs = now;
+        if (!externalClientActive && (!latest.ecuReady || wasSleeping)) {
             Log.i(TAG, "ACC wake detected -> refreshing OBD SPP session");
             refreshObdMacFromBtConf();
             latest.ecuReady = false;
             latest.connecting = true;
             notifyListener();
             closeActiveSpp();
+            if (pollerThread != null) pollerThread.interrupt();
         }
     }
 
@@ -383,8 +437,8 @@ public class ObdBridgeManager {
 
     private void pollLoop() {
         while (running) {
-            if (externalClientActive) {
-                sleepQuiet(1000);
+            if (externalClientActive || sleeping) {
+                sleepQuiet(1500);
                 continue;
             }
             LocalSocket spp = null;
@@ -393,7 +447,7 @@ public class ObdBridgeManager {
                 notifyListener();
                 spp = openSppLink();
                 synchronized (sppLock) {
-                    if (!running || externalClientActive) {
+                    if (!running || externalClientActive || sleeping) {
                         spp.close();
                         continue;
                     }
@@ -403,7 +457,7 @@ public class ObdBridgeManager {
                 OutputStream out = spp.getOutputStream();
 
                 String id = "";
-                for (int tries = 0; tries < 4 && running && !externalClientActive; tries++) {
+                for (int tries = 0; tries < 4 && running && !externalClientActive && !sleeping; tries++) {
                     id = sendCmd(in, out, tries == 1 ? "ATZ" : "ATI", 3200);
                     if (id.toUpperCase(Locale.US).contains("ELM") || id.contains(">")) break;
                     sleepQuiet(1800);
@@ -434,7 +488,8 @@ public class ObdBridgeManager {
 
                 int cycle = 0;
                 int ecuRetryFailCount = 0;
-                while (running && !externalClientActive) {
+                int consecutiveRpmMisses = 0;
+                while (running && !externalClientActive && !sleeping) {
                     // 1. Battery voltage every 6 cycles (~6 sec)
                     if (cycle % 6 == 0) {
                         if (!readVoltage(in, out)) throw new Exception("Lost ELM327 link");
@@ -446,6 +501,7 @@ public class ObdBridgeManager {
                             boolean ok = handshakeEcu(in, out);
                             if (ok) {
                                 ecuRetryFailCount = 0;
+                                consecutiveRpmMisses = 0;
                                 latest.ecuReady = true;
                                 latest.connecting = false;
                                 readSlowPids(in, out);
@@ -467,37 +523,33 @@ public class ObdBridgeManager {
 
                     // 3. Coolant Temp (0105) & Intake Air Temp (010F) every 5 cycles (~5 sec)
                     if (cycle % 5 == 0) {
-                        if (!readSlowPids(in, out)) {
-                            latest.ecuReady = false;
-                            latest.connecting = true;
-                            latest.rpm = 0;
-                            latest.instantLph = 0f;
-                            latest.instantL100 = 0f;
-                            persistStatsNow();
-                            notifyListener();
-                            cycle++;
-                            sleepQuiet(700);
-                            continue;
-                        }
+                        readSlowPids(in, out);
                     }
 
                     // 4. Fast fuel & speed loop (~1 Hz): RPM (010C) + MAP (010B) + Speed (010D)
-                    if (latest.ecuReady && !externalClientActive) {
-                        String rpmResp = sendCmd(in, out, "010C", 2000);
-                        if (isEcuLost(rpmResp)) {
-                            Log.i(TAG, "ECU connection lost on 010C: " + rpmResp);
-                            latest.ecuReady = false;
-                            latest.connecting = true;
-                            latest.rpm = 0;
-                            latest.instantLph = 0f;
-                            latest.instantL100 = 0f;
-                            persistStatsNow();
-                            notifyListener();
+                    if (latest.ecuReady && !externalClientActive && !sleeping) {
+                        String rpmResp = sendCmd(in, out, "010C", 2200);
+                        int rpm = parseRpm(rpmResp);
+                        if (rpm < 0) {
+                            consecutiveRpmMisses++;
+                            if (isEcuLost(rpmResp) && consecutiveRpmMisses >= 3) {
+                                Log.i(TAG, "ECU connection lost after 3 misses on 010C: " + rpmResp);
+                                latest.ecuReady = false;
+                                latest.connecting = true;
+                                latest.rpm = 0;
+                                latest.instantLph = 0f;
+                                latest.instantL100 = 0f;
+                                persistStatsNow();
+                                notifyListener();
+                                cycle++;
+                                sleepQuiet(700);
+                                continue;
+                            }
                             cycle++;
-                            sleepQuiet(700);
+                            sleepQuiet(400);
                             continue;
                         }
-                        int rpm = parseRpm(rpmResp);
+                        consecutiveRpmMisses = 0;
                         int mapKpa = parseSingleByte(sendCmd(in, out, "010B", 2000), "410B");
                         int spdKmh = parseSingleByte(sendCmd(in, out, "010D", 2000), "410D");
 

@@ -90,14 +90,16 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         public void onReceive(Context context, Intent intent) {
             if (intent == null) return;
             String act = intent.getAction();
-            if (Intent.ACTION_SCREEN_ON.equals(act) || Intent.ACTION_USER_PRESENT.equals(act)) {
+            if (Intent.ACTION_SCREEN_OFF.equals(act)) {
+                if (obdManager != null) obdManager.onAccSleep();
+            } else if (Intent.ACTION_SCREEN_ON.equals(act) || Intent.ACTION_USER_PRESENT.equals(act)) {
                 userManuallyOpenedDvr = false;
                 CarMediaListenerService.ensurePermissionAndBind(MainActivity.this);
                 triggerManagedDvrAutostart(true);
                 if (obdManager != null) {
                     handler.postDelayed(() -> {
                         if (obdManager != null) obdManager.onAccWake();
-                    }, 4000L);
+                    }, 3500L);
                 }
             }
         }
@@ -307,9 +309,10 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         obdManager = new ObdBridgeManager(this, savedMac, this::onObdUpdated);
         obdManager.start();
 
-        // Register persistent screen-on receiver to handle BOTH cold boot AND ACC sleep/wake cycles!
+        // Register persistent screen sleep/wake receiver to handle BOTH cold boot AND ACC sleep/wake cycles!
         try {
             IntentFilter wakeFilter = new IntentFilter();
+            wakeFilter.addAction(Intent.ACTION_SCREEN_OFF);
             wakeFilter.addAction(Intent.ACTION_SCREEN_ON);
             wakeFilter.addAction(Intent.ACTION_USER_PRESENT);
             registerReceiver(screenWakeReceiver, wakeFilter);
@@ -370,7 +373,11 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
                 new java.io.File("/sdcard/KC97Logs/.nomedia").createNewFile();
             } catch (Throwable ignored) {}
             try {
-                Process p = Runtime.getRuntime().exec(new String[]{"su", "0", "sh", "-c", "echo 25 > /proc/sys/vm/swappiness"});
+                String bootCmd = "echo 25 > /proc/sys/vm/swappiness; "
+                        + "setprop persist.adb.tcp.port 5555 2>/dev/null; "
+                        + "grep -q com.kc97.carlauncher /ksys/etc/accwhitelist.conf 2>/dev/null || echo com.kc97.carlauncher >> /ksys/etc/accwhitelist.conf; "
+                        + "grep -q com.kc97.carlauncher /ksys/etc/recentlist.conf 2>/dev/null || echo com.kc97.carlauncher >> /ksys/etc/recentlist.conf";
+                Process p = Runtime.getRuntime().exec(new String[]{"su", "0", "sh", "-c", bootCmd});
                 p.waitFor();
             } catch (Throwable ignored) {}
         }).start();
