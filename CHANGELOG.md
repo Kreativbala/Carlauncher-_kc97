@@ -1,6 +1,12 @@
 # Changelog / История изменений
 
-## [2.8] — 2026-11-28 (Current Stable / Текущая стабильная)
+## [2.9] — 2026-11-30 (Current Stable / Текущая стабильная)
+- **EN:** Fixed **cold-start `▶ Play` button** when Yandex Music or Spotify is not yet running after starting the car: connects to the player's background `MediaBrowserService` (`MediaBrowser` Android Auto protocol → `play()` + `playFromSearch("", Bundle)`), sends explicit foreground `KEYCODE_MEDIA_PLAY` (`126`), and if cold UI init is ever needed (`yandexmusic://radio/user/onyourwave?play=true` / `INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH`), starts playback automatically and minimizes right back to KC97 Cockpit.
+- **EN:** Enlarged fuel consumption & coolant typography by **+2sp** (`Ср:` `20 → 22sp`, `Тек:` `18 → 20sp`, `ОЖ:` `17 → 19sp`, `км / л:` `15 → 17sp`) and added an instant **1-tap RHD/LHD layout swap (`Машина СЛЕВА / СПРАВА`)** in the OBD/Settings menu.
+- **RU:** Исправлен **холодный старт кнопки `▶ Play`** после запуска машины, когда Яндекс Музыка или Spotify ещё не запущены в памяти: лаунчер сам будит фоновую службу `MediaBrowserService` (протокол Android Auto → `play()` + `playFromSearch`), а при полном холодном старте сам включает **«Мою волну»** / последний плейлист Spotify и автоматически сворачивает плеер обратно в лаунчер без выбора трека вручную.
+- **RU:** Увеличен шрифт блока расхода топлива на **+2 единицы** (`Ср:` `22sp`, `Тек:` `20sp`, `ОЖ:` `19sp`, пробег/литры `17sp`) и добавлено мгновенное переключение **«↔ Расположение: Машина СЛЕВА / Машина СПРАВА»** в меню OBD.
+
+## [2.8] — 2026-11-28
 - **EN:** Redesigned the Media Card into a **full-width 2-row oversized button deck** (`60%/40%` vertical split, `51%/49%` bottom split): `Prev / Play-Pause / Next / Like ♥` and the dedicated `− / 🔊 / +` volume rocker now span the entire card width (~3.5× larger touch targets for effortless blind tapping while driving).
 - **RU:** Переработана эргономика карточки плеера под вождение вслепую: кнопки вынесены на всю ширину карточки в **2 крупных полноразмерных ряда** (`Назад / Пауза-Старт / Дальше / Лайк ♥` сверху и широкая качелька громкости `− / 🔊 / +` внизу — площадь кнопок увеличена почти в **4 раза**, использовано всё свободное место внизу).
 

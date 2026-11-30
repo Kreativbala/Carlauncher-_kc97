@@ -59,6 +59,7 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
     private static final String PREFS_NAME = "kc97_cockpit";
     private static final String KEY_MEDIA_TAB = "media_tab_v11";
     private static final String KEY_AUTO_DVR = "auto_start_dvr_v24";
+    private static final String KEY_RHD_SWAP = "rhd_car_right_v29";
     private static final String TAB_YANDEX = CarMediaListenerService.PKG_YANDEX;
     private static final String TAB_SPOTIFY = CarMediaListenerService.PKG_SPOTIFY;
     private static final String TAB_BLUETOOTH = "kte_bt_music";
@@ -134,6 +135,9 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
     private int gpsMoveStreak = 0;
 
     // Pure native Canvas Map (with offline disk cache + auto-night + cameras + route!)
+    private LinearLayout topRowContainer;
+    private View carCardView;
+    private View mapCardView;
     private NativeMapView mapView;
     private TextView tvTrafficPill;
     private TextView tvCameraPill;
@@ -509,23 +513,18 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         int outerPad = dp(14);
         root.setPadding(outerPad, dp(10), outerPad, outerPad);
 
-        // ===== TOP ROW (60%): Left Car Telemetry (33%) + Right Pure Native Map (67%) =====
-        LinearLayout topRow = new LinearLayout(this);
-        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        // ===== TOP ROW (60%): Car Telemetry (33%) + Pure Native Map (67%) — swappable for RHD/LHD! =====
+        topRowContainer = new LinearLayout(this);
+        topRowContainer.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams topRowLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 60f);
         topRowLp.bottomMargin = dp(12);
 
-        View carCard = buildCarCard();
-        LinearLayout.LayoutParams carLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 33f);
-        carLp.rightMargin = dp(12);
-        topRow.addView(carCard, carLp);
+        carCardView = buildCarCard();
+        mapCardView = buildMapCard();
+        applyTopRowOrder();
 
-        View mapCard = buildMapCard();
-        LinearLayout.LayoutParams mapLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 67f);
-        topRow.addView(mapCard, mapLp);
-
-        root.addView(topRow, topRowLp);
+        root.addView(topRowContainer, topRowLp);
 
         // ===== BOTTOM ROW (40%): Left Hotkey Dock (51%) + Right 3-Tab Media Widget (49%) =====
         LinearLayout bottomRow = new LinearLayout(this);
@@ -544,6 +543,23 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
 
         root.addView(bottomRow, bottomRowLp);
         return root;
+    }
+
+    private void applyTopRowOrder() {
+        if (topRowContainer == null || carCardView == null || mapCardView == null) return;
+        topRowContainer.removeAllViews();
+        boolean carOnRight = prefs != null && prefs.getBoolean(KEY_RHD_SWAP, false);
+        LinearLayout.LayoutParams carLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 33f);
+        LinearLayout.LayoutParams mapLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 67f);
+        if (carOnRight) {
+            mapLp.rightMargin = dp(12);
+            topRowContainer.addView(mapCardView, mapLp);
+            topRowContainer.addView(carCardView, carLp);
+        } else {
+            carLp.rightMargin = dp(12);
+            topRowContainer.addView(carCardView, carLp);
+            topRowContainer.addView(mapCardView, mapLp);
+        }
     }
 
     private View buildCarCard() {
@@ -644,7 +660,7 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         tvCoolantBadge = new TextView(this);
         tvCoolantBadge.setText("ОЖ —°C");
         tvCoolantBadge.setTextColor(Color.parseColor("#94A3B8"));
-        tvCoolantBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        tvCoolantBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
         tvCoolantBadge.getPaint().setFakeBoldText(true);
         tvCoolantBadge.setSingleLine(true);
         tvCoolantBadge.setPadding(dp(9), dp(3), dp(9), dp(3));
@@ -657,13 +673,13 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         tvFuelInstant = new TextView(this);
         tvFuelInstant.setText("Тек: —");
         tvFuelInstant.setTextColor(Color.parseColor("#E2E8F0"));
-        tvFuelInstant.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        tvFuelInstant.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
         tvFuelInstant.getPaint().setFakeBoldText(true);
         tvFuelInstant.setSingleLine(true);
         fuelRow1.addView(tvFuelInstant);
         fuelBox.addView(fuelRow1);
 
-        // Row 2: Large Average Fuel + Distance/Liters
+        // Row 2: Large Average Fuel (+2sp -> 22sp!) + Distance/Liters (17sp)
         LinearLayout fuelRow2 = new LinearLayout(this);
         fuelRow2.setOrientation(LinearLayout.HORIZONTAL);
         fuelRow2.setGravity(Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM);
@@ -674,7 +690,7 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         tvFuelAvg = new TextView(this);
         tvFuelAvg.setText("Ср: — л/100");
         tvFuelAvg.setTextColor(Color.parseColor("#7DD3FC"));
-        tvFuelAvg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        tvFuelAvg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
         tvFuelAvg.getPaint().setFakeBoldText(true);
         tvFuelAvg.setSingleLine(true);
         LinearLayout.LayoutParams avgLp = new LinearLayout.LayoutParams(
@@ -685,7 +701,7 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         tvFuelDist = new TextView(this);
         tvFuelDist.setText("0.0 км (0.0 л)");
         tvFuelDist.setTextColor(Color.parseColor("#94A3B8"));
-        tvFuelDist.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        tvFuelDist.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
         tvFuelDist.getPaint().setFakeBoldText(true);
         tvFuelDist.setSingleLine(true);
         fuelRow2.addView(tvFuelDist);
@@ -1765,7 +1781,9 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         if (obdManager == null) return;
         int logCount = tripLogger != null ? tripLogger.getLogFileCount() : 0;
         boolean autoDvr = prefs == null || prefs.getBoolean(KEY_AUTO_DVR, true);
+        boolean carOnRight = prefs != null && prefs.getBoolean(KEY_RHD_SWAP, false);
         final String[] items = {
+                "↔ Расположение: " + (carOnRight ? "Машина СПРАВА / Карта СЛЕВА" : "Машина СЛЕВА / Карта СПРАВА"),
                 "📤 Экспорт логов поездки (CSV, файлов: " + logCount + ")",
                 "🔌 Переподключить OBD (ELM327)",
                 "🎥 Автозапуск «Стражей» + свернуть: " + (autoDvr ? "ВКЛ" : "ВЫКЛ"),
@@ -1785,24 +1803,31 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
                 .setTitle(String.format(Locale.US, "OBD и Настройки (объём %.1f л)", obdManager.getEngineVolL()))
                 .setItems(items, (dialog, which) -> {
                     if (which == 0) {
+                        boolean nextSide = !carOnRight;
+                        prefs.edit().putBoolean(KEY_RHD_SWAP, nextSide).apply();
+                        applyTopRowOrder();
+                        Toast.makeText(this, nextSide
+                                ? "Машина справа (у правого руля), Карта слева"
+                                : "Машина слева, Карта справа", Toast.LENGTH_SHORT).show();
+                    } else if (which == 1) {
                         if (tripLogger != null) {
                             String res = tripLogger.exportAndShareLatest(this);
                             Toast.makeText(this, res, Toast.LENGTH_LONG).show();
                         }
-                    } else if (which == 1) {
+                    } else if (which == 2) {
                         obdManager.forceReconnect();
                         Toast.makeText(this, "Переподключение к ELM327…", Toast.LENGTH_SHORT).show();
-                    } else if (which == 2) {
+                    } else if (which == 3) {
                         boolean next = !autoDvr;
                         prefs.edit().putBoolean(KEY_AUTO_DVR, next).apply();
                         Toast.makeText(this, next ? "Автозапуск «Стражей» ВКЛ" : "Автозапуск «Стражей» ВЫКЛ", Toast.LENGTH_SHORT).show();
-                    } else if (which == 3) {
+                    } else if (which == 4) {
                         obdManager.resetStatistics();
                         Toast.makeText(this, "Статистика расхода и пробега сброшена", Toast.LENGTH_SHORT).show();
-                    } else if (which == 4) {
+                    } else if (which == 5) {
                         launchPackageOrToast("com.ovz.carscanner", "Car Scanner");
                     } else {
-                        int vIdx = which - 5;
+                        int vIdx = which - 6;
                         if (vIdx >= 0 && vIdx < vols.length) {
                             obdManager.setEngineVolL(vols[vIdx]);
                             Toast.makeText(this, String.format(Locale.US, "Установлен объём %.1f л", vols[vIdx]), Toast.LENGTH_SHORT).show();

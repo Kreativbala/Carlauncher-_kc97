@@ -6,6 +6,8 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
@@ -14,14 +16,18 @@ import android.media.AudioManager;
 import android.media.MediaDescription;
 import android.media.MediaMetadata;
 import android.media.Rating;
+import android.media.browse.MediaBrowser;
 import android.media.session.MediaController;
 import android.media.session.MediaSession;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
@@ -83,6 +89,8 @@ public class CarMediaListenerService extends NotificationListenerService {
     private static volatile String optimisticLikedKey = null;
     private static volatile boolean optimisticLikedVal = false;
     private static volatile long optimisticLikedUntilMs = 0L;
+    private static MediaBrowser activeColdBrowser = null;
+    private static volatile boolean coldStartInProgress = false;
 
     // Fallback broadcast/notification/dumpsys cache + rolling track history per player
     private static final Map<String, TrackInfo> fallbackCache = new HashMap<>();
@@ -575,42 +583,249 @@ public class CarMediaListenerService extends NotificationListenerService {
     }
 
     public static void togglePlayPause(Context ctx, String targetPkg) {
+        if (ctx == null || targetPkg == null) return;
+        final Context appCtx = ctx.getApplicationContext();
         CarMediaListenerService svc = instance;
         MediaController ctrl = svc != null ? svc.findController(targetPkg) : null;
         if (ctrl != null) {
             PlaybackState st = ctrl.getPlaybackState();
-            if (st != null && st.getState() == PlaybackState.STATE_PLAYING) {
+            int stateCode = st != null ? st.getState() : PlaybackState.STATE_NONE;
+            if (stateCode == PlaybackState.STATE_PLAYING || stateCode == PlaybackState.STATE_BUFFERING) {
                 ctrl.getTransportControls().pause();
-            } else {
-                ctrl.getTransportControls().play();
+                return;
             }
+            ctrl.getTransportControls().play();
+            // If session was cold/empty (no loaded track yet), trigger playFromSearch("Моя волна" / last mix) + fallback
+            mainHandler.postDelayed(() -> {
+                if (isTargetActivelyPlaying(appCtx, targetPkg)) return;
+                MediaController c2 = instance != null ? instance.findController(targetPkg) : null;
+                if (c2 != null) {
+                    try {
+                        c2.getTransportControls().playFromSearch("", new Bundle());
+                        c2.getTransportControls().play();
+                    } catch (Throwable ignored) {}
+                }
+                mainHandler.postDelayed(() -> {
+                    if (!isTargetActivelyPlaying(appCtx, targetPkg)) {
+                        launchAutoPlayAndReturnHome(appCtx, targetPkg);
+                    }
+                }, 1800L);
+            }, 1300L);
             return;
         }
-        boolean hasLiveFallback = false;
-        synchronized (fallbackCache) {
-            TrackInfo fb = fallbackCache.get(targetPkg);
-            if (fb != null && fb.hasSession && fb.title != null && !fb.title.isEmpty()) {
-                hasLiveFallback = true;
+
+        // Check if targetPkg is currently playing via system AudioManager + activeMediaButtonPkg
+        try {
+            AudioManager am = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null && am.isMusicActive() && targetPkg.equals(activeMediaButtonPkg)) {
+                dispatchMediaKey(appCtx, KeyEvent.KEYCODE_MEDIA_PAUSE);
+                return;
+            }
+        } catch (Throwable ignored) {}
+
+        // Cold-start playback! Wake player's background MediaBrowserService + explicit MEDIA_BUTTON,
+        // and if still silent after 2.6s, auto-launch deep-link ("Моя волна" / Spotify autoplay) & return Home!
+        coldWakeAndPlay(appCtx, targetPkg);
+    }
+
+    private static boolean isTargetActivelyPlaying(Context appCtx, String targetPkg) {
+        CarMediaListenerService svc = instance;
+        MediaController ctrl = svc != null ? svc.findController(targetPkg) : null;
+        if (ctrl != null && ctrl.getPlaybackState() != null) {
+            int st = ctrl.getPlaybackState().getState();
+            if (st == PlaybackState.STATE_PLAYING || st == PlaybackState.STATE_BUFFERING) {
+                return true;
             }
         }
         try {
-            AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
-            boolean ownsMediaBtn = targetPkg != null && targetPkg.equals(activeMediaButtonPkg);
-            if (ownsMediaBtn || (am != null && am.isMusicActive())) {
-                dispatchMediaKey(ctx, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
-                return;
-            }
-            if (hasLiveFallback && sendTargetedMediaButton(ctx, targetPkg, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)) {
-                return;
-            }
+            AudioManager am = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null && am.isMusicActive()) return true;
         } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private static void coldWakeAndPlay(final Context appCtx, final String targetPkg) {
+        if (coldStartInProgress) return;
+        coldStartInProgress = true;
+        String appTitle = PKG_SPOTIFY.equals(targetPkg) ? "Spotify" : "Яндекс Музыку";
+        android.widget.Toast.makeText(appCtx, "▶ Запускаю " + appTitle + "…", android.widget.Toast.LENGTH_SHORT).show();
+
+        // 1. Send explicit KEYCODE_MEDIA_PLAY (126, never toggles pause!) to package receivers & services
+        sendExplicitWakeMediaPlay(appCtx, targetPkg);
+
+        // 2. Connect to player's MediaBrowserService in background (Android Auto protocol — zero UI flash!)
         try {
-            Intent launch = ctx.getPackageManager().getLaunchIntentForPackage(targetPkg);
-            if (launch != null) {
-                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                ctx.startActivity(launch);
+            PackageManager pm = appCtx.getPackageManager();
+            Intent browseIntent = new Intent("android.media.browse.MediaBrowserService");
+            browseIntent.setPackage(targetPkg);
+            List<ResolveInfo> services = pm.queryIntentServices(browseIntent, 0);
+            if (services != null && !services.isEmpty() && services.get(0).serviceInfo != null) {
+                ComponentName comp = new ComponentName(
+                        services.get(0).serviceInfo.packageName,
+                        services.get(0).serviceInfo.name);
+                Log.i(TAG, "Connecting background MediaBrowser to " + comp.flattenToShortString());
+                disconnectColdBrowser();
+                activeColdBrowser = new MediaBrowser(appCtx, comp, new MediaBrowser.ConnectionCallback() {
+                    @Override
+                    public void onConnected() {
+                        try {
+                            if (activeColdBrowser == null || !activeColdBrowser.isConnected()) return;
+                            MediaSession.Token token = activeColdBrowser.getSessionToken();
+                            if (token != null) {
+                                final MediaController bgCtrl = new MediaController(appCtx, token);
+                                Log.i(TAG, "MediaBrowser connected -> sending play() to " + targetPkg);
+                                bgCtrl.getTransportControls().play();
+                                mainHandler.postDelayed(() -> {
+                                    if (!isTargetActivelyPlaying(appCtx, targetPkg)) {
+                                        try {
+                                            bgCtrl.getTransportControls().playFromSearch("", new Bundle());
+                                            bgCtrl.getTransportControls().play();
+                                        } catch (Throwable ignored) {}
+                                    }
+                                }, 1100L);
+                            }
+                        } catch (Throwable e) {
+                            Log.w(TAG, "MediaBrowser onConnected error: " + e.getMessage());
+                        }
+                        mainHandler.postDelayed(CarMediaListenerService::disconnectColdBrowser, 7000L);
+                    }
+
+                    @Override
+                    public void onConnectionFailed() {
+                        disconnectColdBrowser();
+                    }
+
+                    @Override
+                    public void onConnectionSuspended() {
+                        disconnectColdBrowser();
+                    }
+                }, new Bundle());
+                activeColdBrowser.connect();
+            }
+        } catch (Throwable e) {
+            Log.w(TAG, "MediaBrowser lookup note: " + e.getMessage());
+        }
+
+        // 3. Guaranteed fallback at 2.6s: if background session didn't start audio (e.g. cold boot before login/wave init),
+        // fire autoplay deep-link / MediaStore PLAY_FROM_SEARCH and bring KC97 Cockpit right back to front!
+        mainHandler.postDelayed(() -> {
+            coldStartInProgress = false;
+            if (!isTargetActivelyPlaying(appCtx, targetPkg)) {
+                launchAutoPlayAndReturnHome(appCtx, targetPkg);
+            } else if (instance != null) {
+                instance.refreshAllSources();
+            }
+        }, 2600L);
+    }
+
+    private static void disconnectColdBrowser() {
+        if (activeColdBrowser != null) {
+            try { activeColdBrowser.disconnect(); } catch (Throwable ignored) {}
+            activeColdBrowser = null;
+        }
+    }
+
+    private static void sendExplicitWakeMediaPlay(Context appCtx, String targetPkg) {
+        try {
+            PackageManager pm = appCtx.getPackageManager();
+            long now = SystemClock.uptimeMillis();
+            KeyEvent downEv = new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY, 0);
+            KeyEvent upEv = new KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY, 0);
+
+            Intent query = new Intent(Intent.ACTION_MEDIA_BUTTON).setPackage(targetPkg);
+            List<ResolveInfo> receivers = pm.queryBroadcastReceivers(query, 0);
+            if (receivers != null) {
+                for (ResolveInfo ri : receivers) {
+                    if (ri.activityInfo == null) continue;
+                    ComponentName cn = new ComponentName(ri.activityInfo.packageName, ri.activityInfo.name);
+                    Intent d = new Intent(Intent.ACTION_MEDIA_BUTTON).setComponent(cn)
+                            .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES | Intent.FLAG_RECEIVER_FOREGROUND)
+                            .putExtra(Intent.EXTRA_KEY_EVENT, downEv);
+                    Intent u = new Intent(Intent.ACTION_MEDIA_BUTTON).setComponent(cn)
+                            .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES | Intent.FLAG_RECEIVER_FOREGROUND)
+                            .putExtra(Intent.EXTRA_KEY_EVENT, upEv);
+                    appCtx.sendBroadcast(d);
+                    appCtx.sendBroadcast(u);
+                }
+            }
+            List<ResolveInfo> svcs = pm.queryIntentServices(query, 0);
+            if (svcs != null && !svcs.isEmpty() && svcs.get(0).serviceInfo != null) {
+                ComponentName scn = new ComponentName(svcs.get(0).serviceInfo.packageName, svcs.get(0).serviceInfo.name);
+                Intent sd = new Intent(Intent.ACTION_MEDIA_BUTTON).setComponent(scn).putExtra(Intent.EXTRA_KEY_EVENT, downEv);
+                if (Build.VERSION.SDK_INT >= 26) appCtx.startForegroundService(sd);
+                else appCtx.startService(sd);
             }
         } catch (Throwable ignored) {}
+    }
+
+    private static void launchAutoPlayAndReturnHome(final Context appCtx, final String targetPkg) {
+        boolean launched = false;
+        try {
+            if (PKG_YANDEX.equals(targetPkg)) {
+                // Yandex Music native "Моя волна" immediate autoplay deep-link!
+                Intent wave = new Intent(Intent.ACTION_VIEW, Uri.parse("yandexmusic://radio/user/onyourwave?play=true"));
+                wave.setPackage(PKG_YANDEX);
+                wave.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                appCtx.startActivity(wave);
+                launched = true;
+            } else if (PKG_SPOTIFY.equals(targetPkg)) {
+                // Spotify hands-free autoplay search intent (plays last active context / Liked Songs immediately)
+                Intent spPlay = new Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH);
+                spPlay.setPackage(PKG_SPOTIFY);
+                spPlay.putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*");
+                spPlay.putExtra(android.app.SearchManager.QUERY, "");
+                spPlay.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                appCtx.startActivity(spPlay);
+                launched = true;
+            }
+        } catch (Throwable ignored) {
+            launched = false;
+        }
+
+        if (!launched) {
+            try {
+                Intent fallback = appCtx.getPackageManager().getLaunchIntentForPackage(targetPkg);
+                if (fallback != null) {
+                    fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    appCtx.startActivity(fallback);
+                    launched = true;
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        if (!launched) return;
+
+        // Nudge play() once the app finishes cold initialization, then auto-minimize back to KC97 Cockpit!
+        int[] playNudgesMs = {2000, 3600};
+        for (int delay : playNudgesMs) {
+            mainHandler.postDelayed(() -> {
+                if (instance != null) instance.refreshAllSources();
+                if (!isTargetActivelyPlaying(appCtx, targetPkg)) {
+                    MediaController c = instance != null ? instance.findController(targetPkg) : null;
+                    if (c != null) {
+                        try {
+                            c.getTransportControls().play();
+                            c.getTransportControls().playFromSearch("", new Bundle());
+                        } catch (Throwable ignored) {}
+                    } else {
+                        sendExplicitWakeMediaPlay(appCtx, targetPkg);
+                    }
+                }
+            }, delay);
+        }
+
+        int[] returnHomeDelaysMs = {3800, 6500};
+        for (int delay : returnHomeDelaysMs) {
+            mainHandler.postDelayed(() -> {
+                if (isTargetActivelyPlaying(appCtx, targetPkg)) {
+                    try {
+                        Intent home = new Intent(appCtx, MainActivity.class);
+                        home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+                        appCtx.startActivity(home);
+                    } catch (Throwable ignored) {}
+                }
+            }, delay);
+        }
     }
 
     public static void skipNext(Context ctx, String targetPkg) {
