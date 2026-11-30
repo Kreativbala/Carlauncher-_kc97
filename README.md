@@ -5,7 +5,7 @@
 **Ultra-lightweight dark automotive launcher for Android head units (KTE / KC97 / MT6797 / Android 8.0+)**  
 *Native Canvas Map, Traffic & SpeedCams (0 WebViews) • Auto-Connect Blue ELM327 v1.5 (`goc_spp`) • Full-Width 2-Row Media Deck with Like ♥ • Auto-Night Headlights*
 
-[![Version](https://img.shields.io/badge/version-2.9-00D4FF?style=for-the-badge)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.0-00D4FF?style=for-the-badge)](CHANGELOG.md)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-34D399?style=for-the-badge)](#requirements--build-from-source)
 [![APK Size](https://img.shields.io/badge/APK%20size-~100%20KB-F59E0B?style=for-the-badge)](KC97-Cockpit-Launcher.apk)
 [![RAM Usage](https://img.shields.io/badge/RAM-~50%20MB%20(0%20WebViews)-8B5CF6?style=for-the-badge)](docs/ARCHITECTURE.en.md)
@@ -33,23 +33,30 @@ Many aftermarket Chinese Android head units (e.g., **KC97 / X20G_CJ01_KTE / Heli
 
 ---
 
-## Key Features (v2.8)
+## Key Features (v3.0)
 
-### 1. Oversized 2-Row Media Deck, Live Playlist & Native Like `♥` (v2.5 – v2.8)
+### 0. Right-Hand Drive (RHD) Cockpit Ergonomics + 1-Tap RHD/LHD Switcher (v3.0)
+- **OEM-standard Right-Hand Drive layout by default (calibrated for Honda Stream RN3):**
+  - **Car Telemetry, Speedometer & Fuel Card (`33%`) on the RIGHT** — right beside the steering wheel for minimal eye travel.
+  - **Native Map (`67%`) on the LEFT**, with **all interactive map controls** (`Пробки`, `📷 Камеры`, `+ / − / ◎`, `🏁 Маршрут`, `⛶ Я.Навигатор`) docked along the **right edge of the map** (dead-center of the dashboard, 15 cm from the driver's left hand — zero reaching across the screen!).
+  - Includes a **1-tap `Правый ↔ Левый руль` switcher** inside the `● OBD` menu that mirrors both cards and map controls dynamically.
+
+### 1. Oversized 2-Row Media Deck, Cold-Start `▶ Play`, Live Playlist & Native Like `♥` (v2.5 – v3.0)
 - **3 Media Tabs:** `Yandex Music` (default) • `Spotify` • `BT Music` (direct SD-968 hardware AVRCP `AT#MA / AT#MD / AT#ME` + paired phone name from `/data/goc/bt_conf.ini`).
+- **Zero-Touch Cold-Start `▶ Play` After Ignition ON (v2.9):** even when Yandex Music or Spotify is not yet running in RAM, tapping `▶` connects to the player's background `MediaBrowserService` (Android Auto protocol → `play()` + `playFromSearch`), and if cold UI init is required (`yandexmusic://radio/user/onyourwave?play=true` / `INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH`), launches *"My Wave"* / Spotify autoplay and minimizes straight back to KC97 Cockpit automatically!
 - **Full-Width 2-Row Oversized Touch Targets (~4× larger area for blind driving taps):**
   - **Top Row:** **`|◀ Prev`** • giant central **`▶ / ⏸ Play-Pause`** • **`▶| Next`** • **`♡ / ♥ Like`** (triggers native Yandex Music *"Мне нравится"* and Spotify *"Add to Collection"* `PlaybackState.CustomAction` / `Rating` directly from the dashboard and glows crimson `♥` on liked tracks).
   - **Bottom Row:** full-width hardware amplifier volume rocker **`−` / `🔊 N` / `+`** with press-and-hold auto-repeat and 1-tap Mute.
 - **Interactive Playlist Queue (`☰ Плейлист (N)`):** browse the active Yandex Music / Spotify queue and jump to any song in 1 tap (`skipToQueueItem()`), with `"Далее: …"` next-track preview and persistent last-played track across restarts.
 - **Permanent Media Access:** `/kuser/app/KC97CarLauncher/` (`FLAG_SYSTEM`) + automatic `WRITE_SECURE_SETTINGS` self-heal + passive broadcasts + `su 0 dumpsys media_session` fallback.
 
-### 2. Zero-Touch OBD-II Auto-Connect & Speed-Density Fuel Computer (v1.5 – v2.6)
+### 2. Zero-Touch OBD-II Auto-Connect & Speed-Density Fuel Computer (v1.5 – v2.9)
 - **100% Automatic Cold-Boot & Wake OBD-II Connect (`sdsdk968` 12-Byte Fix):**
   - Disassembly of `/ksys/bin/sdsdk968` (`sub_97c0` @ `0x0097e8`: `cmp r1, #0xc`) revealed `/dev/socket/goc_spp` only calls `bt_spp_connect()` when the initial write is **strictly 12 ASCII bytes without `\r\n`**.
   - Enforces a process-wide single `ObdBridgeManager` instance (immune to MediaTek 4G SIM `mcc|mnc` config recreations) and cleanly closes SPP on `ACTION_SCREEN_OFF` (`ACC` sleep).
 - **Anti-Drift GPS + ECU Speedometer (`010D` + `010C`):** rock-solid `0 km/h` and `P Паркинг` at red lights.
 - **4-Stage Color Coolant Badge (`0105`):** 🔵 `< 50°C` cold • 🟢 `50–98°C` normal • 🟡 `99–106°C` elevated • 🔴 `≥ 107°C` overheat.
-- **Speed-Density Fuel Model (Works WITHOUT MAF!):** calibrated for **Honda Stream RN3 (K20A 2.0L i-VTEC, `VE = 0.78`)**, selectable `1.5–3.5L`, DFCO coasting cut-off, instant `L/h` / `L/100km`, and persistent average across restarts.
+- **Speed-Density Fuel Model with Enlarged `22sp` Typography (Works WITHOUT MAF!):** calibrated for **Honda Stream RN3 (K20A 2.0L i-VTEC, `VE = 0.78`)**, selectable `1.5–3.5L`, DFCO coasting cut-off, instant `L/h` / `L/100km`, and persistent average across restarts.
 
 ### 3. Native Dark Map, Point B Routing, Safe City Cameras & CSV Black Box
 - **Pure Canvas Map (`NativeMapView`, EPSG:3395):** live Yandex Traffic, offline cache `/sdcard/KC97MapCache` (`.nomedia` protected), clean map with `KteAutoFloatBar` disabled.
@@ -76,7 +83,7 @@ The launcher syncs directly against [`cameras/speedcam_kg.txt`](cameras/speedcam
   Run `.\update_cameras.ps1` ([update_cameras.ps1](update_cameras.ps1)) on any downloaded `SpeedCam.txt`, or upload `speedcam_kg.txt` via **Add file → Upload files** in [`cameras/` on GitHub](https://github.com/Kreativbala/Carlauncher-_kc97/tree/main/cameras).
 
 ### Step 2 — Tap Update on the Head Unit
-1. With 4G or Wi-Fi active on the head unit, tap **`📷 Камеры (...)`** at the top-left of the map.
+1. With 4G or Wi-Fi active on the head unit, tap **`📷 Камеры (966)`** at the top-right edge of the map (center of the screen).
 2. Tap **«🔄 Обновить базу камер с GitHub»** (*Update camera DB from GitHub*).
    - The new database is saved offline to `/sdcard/KC97MapCache/speedcam_kg.txt` and rendered immediately.
    - Cameras you added on the road via **«+ Камера здесь»** live separately in `/sdcard/KC97MapCache/user_cameras.txt` and are **never overwritten**!

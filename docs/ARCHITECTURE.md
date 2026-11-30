@@ -1,6 +1,6 @@
 **[🇬🇧 English](ARCHITECTURE.en.md)** | **🇷🇺 Русский**
 
-# Техническая документация KC97 Cockpit Launcher (v2.8)
+# Техническая документация KC97 Cockpit Launcher (v3.0)
 
 ## 1. Целевая платформа и архитектура
 
@@ -17,10 +17,10 @@
 
 | Класс | Назначение |
 |---|---|
-| `MainActivity` | Компоновка экрана (60%/40% по высоте: 33% телеметрия + 67% карта; 51% док + 49% двухрядный плеер), чтение датчиков и GPIO, слияние скорости GPS+OBD, авто-ночной режим, автозапуск/сворачивание регистратора, `UID 1000` привязка статического IP для домашнего Wi-Fi. |
+| `MainActivity` | Компоновка экрана под правый/левый руль (по умолчанию правый руль Honda Stream RN3: 67% карта слева с кнопками в центре экрана + 33% телеметрия справа у руля; внизу 51% док + 49% двухрядный плеер), чтение датчиков и GPIO, слияние скорости GPS+OBD, авто-ночной режим, автозапуск/сворачивание регистратора, `UID 1000` привязка статического IP для домашнего Wi-Fi. |
 | `NativeMapView` | Многопоточный рендерер растровых тайлов Яндекс.Карт (EPSG:3395) + живого слоя пробок (`jgo`), отрисовка полилинии маршрута и камер контроля скорости, ночная цветокоррекция `ColorMatrix`. |
 | `ObdBridgeManager` | Строго однопоточный (`INSTANCE_LOCK`) опрос ELM327 v1.5 поверх `/dev/socket/goc_spp` (ровно 12 байт MAC) + авточтение `/data/goc/bt_conf.ini` + TCP-мост `127.0.0.1:35000` + Speed-Density расчёт расхода + чистое закрытие сокета при `ACC OFF`. |
-| `CarMediaListenerService` | `NotificationListenerService` + `MediaSessionManager` + `WRITE_SECURE_SETTINGS` самолечение + резервный парсер `su 0 dumpsys media_session`: треки, обложки, интерактивная очередь `getQueue()`, переключение `skipToQueueItem()` и нативный Лайк `♥` (`PlaybackState.CustomAction` / `Rating`) для `ru.yandex.music` и `com.spotify.music`. |
+| `CarMediaListenerService` | `NotificationListenerService` + `MediaSessionManager` + фоновый `MediaBrowser` холодный старт `▶ Play` («Моя волна» / Spotify autoplay) + `WRITE_SECURE_SETTINGS` самолечение + резервный парсер `su 0 dumpsys media_session`: треки, обложки, интерактивная очередь `getQueue()`, переключение `skipToQueueItem()` и нативный Лайк `♥` (`PlaybackState.CustomAction` / `Rating`) для `ru.yandex.music` и `com.spotify.music`. |
 | `MediaIconButton` | Кастомная векторная отрисовка крупных кнопок `PREV`, `PLAY`, `PAUSE`, `NEXT`, `MINUS`, `PLUS`, `HEART_OUTLINE`, `HEART_FILLED` на `Canvas`. |
 | `SpeedCameraManager` | Направленный радар камер «Безопасного города» (420 м по курсу, порог `+9 км/ч`, русский TTS + тональный сигнал с `AudioFocus`), 1-тап синхронизация с GitHub Raw (`cameras/speedcam_kg.txt`) и пользовательская база `user_cameras.txt`. |
 | `RouteManager` | Поиск адреса (Nominatim), избранное Дом/Работа, построение маршрута OSRM с сохранением на диск и офлайн-коридором Чуй — Боом — Иссык-Куль. |

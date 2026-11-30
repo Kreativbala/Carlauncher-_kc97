@@ -138,6 +138,9 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
     private LinearLayout topRowContainer;
     private View carCardView;
     private View mapCardView;
+    private LinearLayout mapTopActionsRow;
+    private LinearLayout mapBottomNavCol;
+    private LinearLayout mapZoomCol;
     private NativeMapView mapView;
     private TextView tvTrafficPill;
     private TextView tvCameraPill;
@@ -548,7 +551,8 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
     private void applyTopRowOrder() {
         if (topRowContainer == null || carCardView == null || mapCardView == null) return;
         topRowContainer.removeAllViews();
-        boolean carOnRight = prefs != null && prefs.getBoolean(KEY_RHD_SWAP, false);
+        // Default TRUE for Right-Hand Drive (Honda Stream RN3): Car Card on RIGHT by steering wheel, Map on LEFT!
+        boolean carOnRight = prefs == null || prefs.getBoolean(KEY_RHD_SWAP, true);
         LinearLayout.LayoutParams carLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 33f);
         LinearLayout.LayoutParams mapLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 67f);
         if (carOnRight) {
@@ -559,6 +563,52 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
             carLp.rightMargin = dp(12);
             topRowContainer.addView(carCardView, carLp);
             topRowContainer.addView(mapCardView, mapLp);
+        }
+        applyMapOverlayErgonomics(carOnRight);
+    }
+
+    /**
+     * Dynamically positions map interactive controls on the edge closest to the driver's hand:
+     * - RHD (carOnRight=true, Map on left): Traffic/Cameras, +/-/Center, and Route/Navigator all sit along the RIGHT
+     *   edge of the map (dead-center of the dashboard, 15 cm from the driver's left hand!), while passive GPS status sits top-left.
+     * - LHD (carOnRight=false, Map on right): Traffic/Cameras and Route/Navigator sit on the LEFT edge of the map.
+     */
+    private void applyMapOverlayErgonomics(boolean carOnRight) {
+        if (mapTopActionsRow != null) {
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP | (carOnRight ? Gravity.END : Gravity.START));
+            lp.topMargin = dp(12);
+            lp.leftMargin = dp(12);
+            lp.rightMargin = dp(12);
+            mapTopActionsRow.setLayoutParams(lp);
+        }
+        if (tvGpsPill != null) {
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP | (carOnRight ? Gravity.START : Gravity.END));
+            lp.topMargin = dp(12);
+            lp.leftMargin = dp(12);
+            lp.rightMargin = dp(12);
+            tvGpsPill.setLayoutParams(lp);
+        }
+        if (mapZoomCol != null) {
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    carOnRight ? (Gravity.CENTER_VERTICAL | Gravity.END) : (Gravity.BOTTOM | Gravity.END));
+            lp.rightMargin = dp(12);
+            lp.bottomMargin = carOnRight ? 0 : dp(12);
+            mapZoomCol.setLayoutParams(lp);
+        }
+        if (mapBottomNavCol != null) {
+            mapBottomNavCol.setGravity(carOnRight ? Gravity.END : Gravity.START);
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM | (carOnRight ? Gravity.END : Gravity.START));
+            lp.leftMargin = dp(12);
+            lp.rightMargin = dp(12);
+            lp.bottomMargin = dp(12);
+            mapBottomNavCol.setLayoutParams(lp);
         }
     }
 
@@ -771,9 +821,9 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         card.addView(mapView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // Top-left row: Live Traffic toggle + Safe City Cameras & Offline Maps Hub
-        LinearLayout topLeftRow = new LinearLayout(this);
-        topLeftRow.setOrientation(LinearLayout.HORIZONTAL);
+        // Top interactive row: Live Traffic toggle + Safe City Cameras & Offline Maps Hub
+        mapTopActionsRow = new LinearLayout(this);
+        mapTopActionsRow.setOrientation(LinearLayout.HORIZONTAL);
 
         tvTrafficPill = makeOverlayPill("● Пробки ВКЛ", "#D60D131D", "#22C55E", "#EAF2FF");
         tvTrafficPill.setOnClickListener(v -> {
@@ -784,18 +834,19 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         LinearLayout.LayoutParams trfBtnLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         trfBtnLp.rightMargin = dp(8);
-        topLeftRow.addView(tvTrafficPill, trfBtnLp);
+        mapTopActionsRow.addView(tvTrafficPill, trfBtnLp);
 
         int camCnt = speedCameraManager != null ? speedCameraManager.getCameraCount() : 0;
         tvCameraPill = makeOverlayPill("📷 Камеры (" + camCnt + ")", "#D60D131D", "#38BDF8", "#E0F2FE");
         tvCameraPill.setOnClickListener(v -> showCamerasAndMapsDialog());
-        topLeftRow.addView(tvCameraPill);
+        mapTopActionsRow.addView(tvCameraPill);
 
         FrameLayout.LayoutParams topLeftLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START);
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END);
         topLeftLp.leftMargin = dp(12);
+        topLeftLp.rightMargin = dp(12);
         topLeftLp.topMargin = dp(12);
-        card.addView(topLeftRow, topLeftLp);
+        card.addView(mapTopActionsRow, topLeftLp);
 
         // Top-center HUD Camera Alert Banner (hidden until within 420m of a camera!)
         tvCameraBanner = makeOverlayPill("📷 Камера 60 • 300 м", "#E63B1219", "#EF4444", "#FFFFFF");
@@ -808,14 +859,15 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
 
         tvGpsPill = makeOverlayPill("● Поиск GPS…", "#D60D131D", "#F59E0B", "#FDE68A");
         FrameLayout.LayoutParams gpsLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END);
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START);
+        gpsLp.leftMargin = dp(12);
         gpsLp.rightMargin = dp(12);
         gpsLp.topMargin = dp(12);
         card.addView(tvGpsPill, gpsLp);
 
-        // Bottom-left stack: Active Route Banner + [🏁 Маршрут] + [⛶ Навигатор]
-        LinearLayout bottomLeftCol = new LinearLayout(this);
-        bottomLeftCol.setOrientation(LinearLayout.VERTICAL);
+        // Bottom stack: Active Route Banner + [🏁 Маршрут] + [⛶ Я.Навигатор]
+        mapBottomNavCol = new LinearLayout(this);
+        mapBottomNavCol.setOrientation(LinearLayout.VERTICAL);
 
         tvRouteBanner = makeOverlayPill("", "#E60B2A38", "#38BDF8", "#E0F9FF");
         tvRouteBanner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
@@ -824,7 +876,7 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         LinearLayout.LayoutParams rbLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rbLp.bottomMargin = dp(8);
-        bottomLeftCol.addView(tvRouteBanner, rbLp);
+        mapBottomNavCol.addView(tvRouteBanner, rbLp);
 
         LinearLayout navBtnRow = new LinearLayout(this);
         navBtnRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -840,16 +892,17 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         btnNav.setOnClickListener(v -> openPreferredNavigator());
         navBtnRow.addView(btnNav);
 
-        bottomLeftCol.addView(navBtnRow);
+        mapBottomNavCol.addView(navBtnRow);
 
         FrameLayout.LayoutParams navLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.START);
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.END);
         navLp.leftMargin = dp(12);
+        navLp.rightMargin = dp(12);
         navLp.bottomMargin = dp(12);
-        card.addView(bottomLeftCol, navLp);
+        card.addView(mapBottomNavCol, navLp);
 
-        LinearLayout ctrls = new LinearLayout(this);
-        ctrls.setOrientation(LinearLayout.VERTICAL);
+        mapZoomCol = new LinearLayout(this);
+        mapZoomCol.setOrientation(LinearLayout.VERTICAL);
         TextView bPlus = makeMapCtrlBtn("+");
         bPlus.setOnClickListener(v -> mapView.zoomBy(1));
         TextView bMinus = makeMapCtrlBtn("−");
@@ -857,17 +910,18 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         TextView bLoc = makeMapCtrlBtn("◎");
         bLoc.setOnClickListener(v -> mapView.recenter());
 
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(44), dp(44));
-        clp.bottomMargin = dp(8);
-        ctrls.addView(bPlus, clp);
-        ctrls.addView(bMinus, clp);
-        ctrls.addView(bLoc, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        LinearLayout.LayoutParams clp1 = new LinearLayout.LayoutParams(dp(44), dp(44));
+        clp1.bottomMargin = dp(8);
+        LinearLayout.LayoutParams clp2 = new LinearLayout.LayoutParams(dp(44), dp(44));
+        clp2.bottomMargin = dp(8);
+        mapZoomCol.addView(bPlus, clp1);
+        mapZoomCol.addView(bMinus, clp2);
+        mapZoomCol.addView(bLoc, new LinearLayout.LayoutParams(dp(44), dp(44)));
 
         FrameLayout.LayoutParams ctrlBoxLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.END);
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL | Gravity.END);
         ctrlBoxLp.rightMargin = dp(12);
-        ctrlBoxLp.bottomMargin = dp(12);
-        card.addView(ctrls, ctrlBoxLp);
+        card.addView(mapZoomCol, ctrlBoxLp);
 
         View borderOverlay = new View(this);
         GradientDrawable border = new GradientDrawable();
@@ -1781,9 +1835,9 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         if (obdManager == null) return;
         int logCount = tripLogger != null ? tripLogger.getLogFileCount() : 0;
         boolean autoDvr = prefs == null || prefs.getBoolean(KEY_AUTO_DVR, true);
-        boolean carOnRight = prefs != null && prefs.getBoolean(KEY_RHD_SWAP, false);
+        boolean carOnRight = prefs == null || prefs.getBoolean(KEY_RHD_SWAP, true);
         final String[] items = {
-                "↔ Расположение: " + (carOnRight ? "Машина СПРАВА / Карта СЛЕВА" : "Машина СЛЕВА / Карта СПРАВА"),
+                "↔ Руль: " + (carOnRight ? "ПРАВЫЙ (Машина справа, Карта слева)" : "ЛЕВЫЙ (Машина слева, Карта справа)"),
                 "📤 Экспорт логов поездки (CSV, файлов: " + logCount + ")",
                 "🔌 Переподключить OBD (ELM327)",
                 "🎥 Автозапуск «Стражей» + свернуть: " + (autoDvr ? "ВКЛ" : "ВЫКЛ"),

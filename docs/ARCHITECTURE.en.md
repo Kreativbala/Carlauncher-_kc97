@@ -1,6 +1,6 @@
 **🇬🇧 English** | **[🇷🇺 Русский](ARCHITECTURE.md)**
 
-# Technical Architecture — KC97 Cockpit Launcher (v2.8)
+# Technical Architecture — KC97 Cockpit Launcher (v3.0)
 
 ## 1. Target Platform & Design Philosophy
 
@@ -17,10 +17,10 @@ Core design principle — **zero external dependencies and zero WebViews**:
 
 | Class | Responsibility |
 |---|---|
-| `MainActivity` | Responsive dashboard layout (60%/40% height split: 33% telemetry + 67% map; 51% dock + 49% full-width 2-row media deck), GPIO & sensor polling, GPS+OBD speed fusion, auto-night brightness, managed DVR autostart/minimize, and `UID 1000` static home Wi-Fi IP helper. |
+| `MainActivity` | RHD/LHD responsive dashboard layout (default RHD for Honda Stream RN3: 67% map on left with center-edge controls + 33% telemetry on right beside the wheel; bottom 51% dock + 49% 2-row media deck), GPIO & sensor polling, GPS+OBD speed fusion, auto-night brightness, managed DVR autostart/minimize, and `UID 1000` static home Wi-Fi IP helper. |
 | `NativeMapView` | Multi-threaded raster tile renderer for Yandex Maps (EPSG:3395) + live traffic (`jgo`), route polylines, speed camera markers, offline parent-tile fallback, and `ColorMatrix` night dimming. |
 | `ObdBridgeManager` | Process-wide single-instance (`INSTANCE_LOCK`) ELM327 v1.5 poller over `/dev/socket/goc_spp` (exact 12-byte MAC frame) + `/data/goc/bt_conf.ini` auto-discovery + `127.0.0.1:35000` TCP bridge + Speed-Density fuel computer + clean `ACTION_SCREEN_OFF` sleep close. |
-| `CarMediaListenerService` | `NotificationListenerService` + `MediaSessionManager` + `WRITE_SECURE_SETTINGS` self-heal + `su 0 dumpsys media_session` fallback: metadata, cover art, live `getQueue()` playlist, `skipToQueueItem()`, and native Like `♥` (`PlaybackState.CustomAction` / `Rating`) for Yandex Music & Spotify. |
+| `CarMediaListenerService` | `NotificationListenerService` + `MediaSessionManager` + background `MediaBrowser` cold-start `▶ Play` wakeup + `WRITE_SECURE_SETTINGS` self-heal + `su 0 dumpsys media_session` fallback: metadata, cover art, live `getQueue()` playlist, `skipToQueueItem()`, and native Like `♥` (`PlaybackState.CustomAction` / `Rating`) for Yandex Music & Spotify. |
 | `MediaIconButton` | Custom vector Canvas renderer for oversized `PREV`, `PLAY`, `PAUSE`, `NEXT`, `MINUS`, `PLUS`, `HEART_OUTLINE`, and `HEART_FILLED` buttons. |
 | `SpeedCameraManager` | Direction-aware 420 m speed camera warner (`+9 km/h` default margin, Russian TTS + chime with `AudioFocus`), 1-tap GitHub Raw sync (`cameras/speedcam_kg.txt`), and separate `user_cameras.txt`. |
 | `RouteManager` | Nominatim geocoder, Home/Work favorites, persistent OSRM routing, and offline Chuy–Boom–Issyk-Kul corridor router. |

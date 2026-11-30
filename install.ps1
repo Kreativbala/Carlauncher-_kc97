@@ -52,4 +52,4 @@ if ($PushOfflineMaps) {
 }
 
 & $adb -s $target shell "am start -n com.kc97.carlauncher/.MainActivity"
-Write-Host "Installed & launched KC97 Cockpit v2.5 on $target!"
+Write-Host "Installed & launched KC97 Cockpit v3.0 on $target!"
