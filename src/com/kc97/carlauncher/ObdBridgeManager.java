@@ -38,7 +38,26 @@ public class ObdBridgeManager {
 
     public static final String DEFAULT_OBD_MAC = "001DA50821EB";
     public static final int TCP_BRIDGE_PORT = 35000;
-    private static final double DEFAULT_VE = 0.78; // Calibrated for Honda K20A 2.0L i-VTEC (RN3)
+    private static final String KEY_FUEL_TRIM_PCT = "fuel_trim_pct";
+    private static final String KEY_V31_MIGRATED = "v31_ve_migrated";
+    public static final int FUEL_TRIM_MIN_PCT = -30;
+    public static final int FUEL_TRIM_MAX_PCT = 30;
+
+    /**
+     * Volumetric-efficiency curve VE(MAP) for Honda K20A 2.0L i-VTEC (Stream RN3) at ~740 m (baro ~92.8 kPa),
+     * calibrated against 48 real trip CSV logs (25,150 sec, 172.8 km):
+     * At idle & light load (MAP 30-46 kPa in P and D, 12-valve i-VTEC economy cam + VTC internal EGR overlap),
+     * high residual exhaust fraction lowers fresh-air VE to ~0.50-0.58 (giving ~0.85 L/h in P and ~1.14 L/h
+     * mixed P+D idle instead of 1.62 L/h with flat 0.78), rising smoothly to 0.845 at WOT.
+     * Kept in sync with analyze_fuel_logs.py (ve_k20a).
+     */
+    private static final int[] VE_MAP_KPA = {20, 25, 30, 35, 45, 55, 65, 75, 85, 95};
+    private static final double[] VE_MAP_VAL = {0.460, 0.485, 0.505, 0.525, 0.575, 0.650, 0.725, 0.785, 0.825, 0.845};
+    /** RPM modifier: idle, 12-valve zone (<~2300), 16-valve torque band (peak torque ~4000), top end. */
+    private static final int[] VE_RPM = {600, 1000, 2300, 2600, 4000, 5800, 7000};
+    private static final double[] VE_RPM_MUL = {0.970, 0.980, 0.980, 1.000, 1.030, 1.010, 0.960};
+    /** Legacy flat VE used before v3.1 (kept for reference / log re-analysis). */
+    public static final double LEGACY_VE = 0.78;
 
     public static class ObdData {
         public boolean connected = false;
@@ -55,6 +74,11 @@ public class ObdBridgeManager {
         public double totalLiters = 0.0;    // Persistent across restarts!
         public double avgL100 = 0.0;        // Persistent average L/100km
         public float engineVolL = 2.0f;
+        public int mapKpa = -1;             // 010B intake manifold absolute pressure
+        public int iatC = -999;             // 010F intake air temp
+        public float ve = 0f;               // VE used for the last fuel sample
+        public int fuelSys = -1;            // 0103 A: 1=OL cold, 2=CL, 4=OL driving, 8=OL fault, 16=CL fault
+        public int fuelTrimPct = 0;         // manual calibration trim (%)
     }
 
     public interface ObdListener {
@@ -73,6 +97,7 @@ public class ObdBridgeManager {
     private volatile boolean sleeping = false;
     private volatile boolean externalClientActive = false;
     private volatile float engineVolL;
+    private volatile int fuelTrimPct = 0;
     private Thread tcpThread;
     private Thread pollerThread;
     private long lastWakeMs = 0L;
@@ -95,10 +120,109 @@ public class ObdBridgeManager {
         synchronized (statsLock) {
             latest.totalKm = Double.longBitsToDouble(prefs.getLong(KEY_TOTAL_KM, Double.doubleToRawLongBits(0.0)));
             latest.totalLiters = Double.longBitsToDouble(prefs.getLong(KEY_TOTAL_LITERS, Double.doubleToRawLongBits(0.0)));
+            if (!prefs.getBoolean(KEY_V31_MIGRATED, false)) {
+                if (latest.totalLiters > 0.05) {
+                    // One-time rescale (-15.1%) of pre-v3.1 flat-0.78 liters to match K20A VE(MAP) curve
+                    latest.totalLiters *= 0.849;
+                    prefs.edit()
+                            .putLong(KEY_TOTAL_LITERS, Double.doubleToRawLongBits(latest.totalLiters))
+                            .putBoolean(KEY_V31_MIGRATED, true)
+                            .apply();
+                } else {
+                    prefs.edit().putBoolean(KEY_V31_MIGRATED, true).apply();
+                }
+            }
             engineVolL = prefs.getFloat(KEY_ENGINE_VOL, 2.0f);
             latest.engineVolL = engineVolL;
+            fuelTrimPct = clampTrim(prefs.getInt(KEY_FUEL_TRIM_PCT, 0));
+            latest.fuelTrimPct = fuelTrimPct;
             recomputeAvgLocked();
         }
+    }
+
+    private static int clampTrim(int pct) {
+        return Math.max(FUEL_TRIM_MIN_PCT, Math.min(FUEL_TRIM_MAX_PCT, pct));
+    }
+
+    public int getFuelTrimPct() {
+        return fuelTrimPct;
+    }
+
+    /** Manual fuel-computer calibration (±%), applied on top of the VE(MAP) curve. */
+    public void setFuelTrimPct(int pct) {
+        fuelTrimPct = clampTrim(pct);
+        synchronized (statsLock) {
+            latest.fuelTrimPct = fuelTrimPct;
+        }
+        prefs.edit().putInt(KEY_FUEL_TRIM_PCT, fuelTrimPct).apply();
+        notifyListener();
+    }
+
+    public double getTotalLiters() {
+        synchronized (statsLock) {
+            return latest.totalLiters;
+        }
+    }
+
+    /**
+     * Fill-to-full calibration: user reset stats on a full tank, drove, then filled to full again and
+     * entered the pump liters. Scales the trim by actual/computed and corrects the stored liters.
+     * @return new trim % or Integer.MIN_VALUE if the computed fuel is too small to calibrate.
+     */
+    public int calibrateFromPump(double actualLiters) {
+        double computed;
+        synchronized (statsLock) {
+            computed = latest.totalLiters;
+        }
+        if (computed < 3.0 || actualLiters < 3.0) return Integer.MIN_VALUE;
+        double curMul = 1.0 + fuelTrimPct / 100.0;
+        double newMul = curMul * (actualLiters / computed);
+        int newPct = clampTrim((int) Math.round((newMul - 1.0) * 100.0));
+        synchronized (statsLock) {
+            latest.totalLiters = actualLiters;
+            recomputeAvgLocked();
+        }
+        persistStatsNow();
+        setFuelTrimPct(newPct);
+        return newPct;
+    }
+
+    /** Piecewise-linear interpolation helper. */
+    private static double interp(int[] xs, double[] ys, double x) {
+        if (x <= xs[0]) return ys[0];
+        int last = xs.length - 1;
+        if (x >= xs[last]) return ys[last];
+        for (int i = 1; i <= last; i++) {
+            if (x <= xs[i]) {
+                double t = (x - xs[i - 1]) / (double) (xs[i] - xs[i - 1]);
+                return ys[i - 1] + t * (ys[i] - ys[i - 1]);
+            }
+        }
+        return ys[last];
+    }
+
+    /** VE(MAP, RPM) for Honda K20A RN3 (see VE_MAP_* tables). */
+    public static double veK20A(int mapKpa, int rpm) {
+        return interp(VE_MAP_KPA, VE_MAP_VAL, mapKpa) * interp(VE_RPM, VE_RPM_MUL, rpm);
+    }
+
+    /**
+     * Fuel enrichment relative to stoichiometric 14.7 (=1/lambda).
+     * Closed loop (fuelSys=2): ECU holds lambda=1 by O2 sensor -> 1.0.
+     * Open loop cold (fuelSys=1): warm-up enrichment by coolant temp.
+     * Near-WOT (MAP >= 82 kPa at 740 m): power enrichment.
+     */
+    public static double enrichmentFactor(int fuelSys, int coolantC, int mapKpa) {
+        double f = 1.0;
+        if (fuelSys == 1 && coolantC > -100) {
+            if (coolantC >= 60) f = 1.0;
+            else if (coolantC >= 40) f = 1.0 + 0.05 * (60 - coolantC) / 20.0;
+            else if (coolantC >= 20) f = 1.05 + 0.04 * (40 - coolantC) / 20.0;
+            else if (coolantC >= 0) f = 1.09 + 0.04 * (20 - coolantC) / 20.0;
+            else f = Math.min(1.17, 1.13 + 0.04 * (-coolantC) / 15.0);
+        }
+        if (mapKpa >= 82) f = Math.max(f, 1.10);
+        return f;
     }
 
     public float getEngineVolL() {
@@ -561,18 +685,26 @@ public class ObdBridgeManager {
                         if (rpm >= 0) latest.rpm = rpm;
                         if (spdKmh >= 0) latest.ecuSpeedKmh = spdKmh;
 
-                        // Speed-Density Fuel Rate calculation (g/s -> L/h)
+                        // Speed-Density Fuel Rate calculation (g/s -> L/h) with VE(MAP,RPM) curve for K20A RN3
                         double lph = 0.0;
+                        double ve = 0.0;
                         if (rpm > 150 && mapKpa > 0) {
-                            // Deceleration fuel cut-off detection (coasting in gear)
-                            if (rpm > 1500 && mapKpa <= 20 && spdKmh > 20) {
+                            // Deceleration fuel cut-off (closed throttle in gear): at >1200 rpm Honda PGM-FI
+                            // cuts injection; MAP falls to <=22 kPa (idle air spread over higher rpm).
+                            if (rpm > 1200 && mapKpa <= 22 && spdKmh > 15) {
                                 lph = 0.0;
                             } else {
                                 double iatK = Math.max(230.0, lastIatC + 273.15);
-                                double mafEstGs = ((double) rpm * (double) mapKpa / iatK) * engineVolL * DEFAULT_VE * 0.02904;
-                                lph = mafEstGs * 0.3287; // 3600 / (14.7 * 745)
+                                ve = veK20A(mapKpa, rpm);
+                                double mafEstGs = ((double) rpm * (double) mapKpa / iatK) * engineVolL * ve * 0.02904;
+                                double enrich = enrichmentFactor(latest.fuelSys, latest.coolantTempC, mapKpa);
+                                double trimMul = 1.0 + fuelTrimPct / 100.0;
+                                lph = mafEstGs * 0.3287 * enrich * trimMul; // 3600 / (14.7 * 745)
                             }
                         }
+                        if (mapKpa >= 0) latest.mapKpa = mapKpa;
+                        latest.iatC = lastIatC;
+                        latest.ve = (float) ve;
                         latest.instantLph = (float) lph;
                         latest.instantL100 = (spdKmh >= 5 && lph > 0.0)
                                 ? (float) Math.min(99.9, (lph / spdKmh) * 100.0)
@@ -658,6 +790,9 @@ public class ObdBridgeManager {
             latest.coolantTempC = cool - 40;
             int iat = parseSingleByte(sendCmd(in, out, "010F", 2000), "410F");
             if (iat >= 0) lastIatC = iat - 40;
+            // Fuel system status (open/closed loop) for warm-up enrichment (0100=BE.. -> 0103 supported)
+            int fs = parseSingleByte(sendCmd(in, out, "0103", 2000), "4103");
+            if (fs >= 0) latest.fuelSys = fs;
             return true;
         }
         if (isEcuLost(coolResp)) {
@@ -754,6 +889,11 @@ public class ObdBridgeManager {
             snap.totalLiters = latest.totalLiters;
             snap.avgL100 = latest.avgL100;
             snap.engineVolL = latest.engineVolL;
+            snap.mapKpa = latest.mapKpa;
+            snap.iatC = latest.iatC;
+            snap.ve = latest.ve;
+            snap.fuelSys = latest.fuelSys;
+            snap.fuelTrimPct = latest.fuelTrimPct;
         }
         mainHandler.post(() -> l.onObdUpdated(snap));
     }

@@ -60,6 +60,7 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
     private static final String KEY_MEDIA_TAB = "media_tab_v11";
     private static final String KEY_AUTO_DVR = "auto_start_dvr_v24";
     private static final String KEY_RHD_SWAP = "rhd_car_right_v29";
+    private static final String KEY_COOL_CPU = "cool_cpu_8core_v31";
     private static final String TAB_YANDEX = CarMediaListenerService.PKG_YANDEX;
     private static final String TAB_SPOTIFY = CarMediaListenerService.PKG_SPOTIFY;
     private static final String TAB_BLUETOOTH = "kte_bt_music";
@@ -95,9 +96,11 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
             if (intent == null) return;
             String act = intent.getAction();
             if (Intent.ACTION_SCREEN_OFF.equals(act)) {
+                CarMediaListenerService.pauseAllActiveOnSleep(MainActivity.this);
                 if (obdManager != null) obdManager.onAccSleep();
             } else if (Intent.ACTION_SCREEN_ON.equals(act) || Intent.ACTION_USER_PRESENT.equals(act)) {
                 userManuallyOpenedDvr = false;
+                applyCpuThermalProfileAsync();
                 CarMediaListenerService.ensurePermissionAndBind(MainActivity.this);
                 triggerManagedDvrAutostart(true);
                 if (obdManager != null) {
@@ -388,17 +391,49 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
                 new java.io.File("/sdcard/KC97Logs/.nomedia").createNewFile();
             } catch (Throwable ignored) {}
             try {
+                // Keep KC97 Cockpit, Yandex Music & Spotify in KTE's ACC sleep whitelists so com.kte.service (PID 2155)
+                // never force-stops Yandex Music across short stops (eliminating cold-boot ANRs)!
                 String bootCmd = "echo 25 > /proc/sys/vm/swappiness; "
                         + "setprop persist.adb.tcp.port 5555 2>/dev/null; "
                         + "settings put system FloatBar 0 2>/dev/null; "
                         + "pm disable-user --user 0 com.kte.floatbar >/dev/null 2>&1; "
-                        + "grep -q com.kc97.carlauncher /ksys/etc/accwhitelist.conf 2>/dev/null || echo com.kc97.carlauncher >> /ksys/etc/accwhitelist.conf; "
-                        + "grep -q com.kc97.carlauncher /ksys/etc/recentlist.conf 2>/dev/null || echo com.kc97.carlauncher >> /ksys/etc/recentlist.conf";
+                        + "for p in com.kc97.carlauncher ru.yandex.music com.spotify.music; do "
+                        + "grep -q $p /ksys/etc/accwhitelist.conf 2>/dev/null || echo $p >> /ksys/etc/accwhitelist.conf; "
+                        + "grep -q $p /ksys/etc/recentlist.conf 2>/dev/null || echo $p >> /ksys/etc/recentlist.conf; "
+                        + "done";
                 Process p = Runtime.getRuntime().exec(new String[]{"su", "0", "sh", "-c", bootCmd});
                 p.waitFor();
             } catch (Throwable ignored) {}
+            applyCpuThermalProfileAsync();
             ensureHomeWifiStaticIp();
         }).start();
+    }
+
+    /**
+     * MT6797 Helio X20 Cool 8-Core Thermal Profile:
+     * Disables Cluster 2 (2x Cortex-A72 @ 2.31 GHz, which draws 6.44W and heats the fanless SoC to 91C)
+     * via MediaTek kernel PPM + HPS, keeping all 8 cool Cortex-A53 cores (cpu0..cpu7, max 2.97W -> ~52-62C).
+     */
+    private void applyCpuThermalProfileAsync() {
+        final boolean coolOn = prefs == null || prefs.getBoolean(KEY_COOL_CPU, true);
+        new Thread(() -> {
+            try {
+                String cmd = coolOn
+                        ? ("echo '2 0' > /proc/ppm/policy/userlimit_max_cpu_core 2>/dev/null; "
+                        + "echo 2966 > /proc/ppm/policy/thermal_limit 2>/dev/null; "
+                        + "echo 0 > /proc/hps/rush_boost_enabled 2>/dev/null; "
+                        + "echo 0 > /proc/hps/input_boost_enabled 2>/dev/null; "
+                        + "echo 0 > /sys/devices/system/cpu/cpu8/online 2>/dev/null; "
+                        + "echo 0 > /sys/devices/system/cpu/cpu9/online 2>/dev/null")
+                        : ("echo '2 -1' > /proc/ppm/policy/userlimit_max_cpu_core 2>/dev/null; "
+                        + "echo 0 > /proc/ppm/policy/thermal_limit 2>/dev/null; "
+                        + "echo 1 > /proc/hps/input_boost_enabled 2>/dev/null; "
+                        + "echo 1 > /sys/devices/system/cpu/cpu8/online 2>/dev/null; "
+                        + "echo 1 > /sys/devices/system/cpu/cpu9/online 2>/dev/null");
+                Process p = Runtime.getRuntime().exec(new String[]{"su", "0", "sh", "-c", cmd});
+                p.waitFor();
+            } catch (Throwable ignored) {}
+        }, "KC97-CpuCool").start();
     }
 
     /**
@@ -1836,12 +1871,17 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         int logCount = tripLogger != null ? tripLogger.getLogFileCount() : 0;
         boolean autoDvr = prefs == null || prefs.getBoolean(KEY_AUTO_DVR, true);
         boolean carOnRight = prefs == null || prefs.getBoolean(KEY_RHD_SWAP, true);
+        boolean coolCpu = prefs == null || prefs.getBoolean(KEY_COOL_CPU, true);
+        final int trimPct = obdManager.getFuelTrimPct();
         final String[] items = {
                 "↔ Руль: " + (carOnRight ? "ПРАВЫЙ (Машина справа, Карта слева)" : "ЛЕВЫЙ (Машина слева, Карта справа)"),
+                "❄️ Охлаждение CPU (8 ядер, без печки A72): " + (coolCpu ? "ВКЛ" : "ВЫКЛ"),
                 "📤 Экспорт логов поездки (CSV, файлов: " + logCount + ")",
                 "🔌 Переподключить OBD (ELM327)",
                 "🎥 Автозапуск «Стражей» + свернуть: " + (autoDvr ? "ВКЛ" : "ВЫКЛ"),
                 "🔄 Сбросить статистику расхода (км и литры)",
+                "🎯 Поправка расхода: " + formatTrim(trimPct) + " (кривая VE K20A)",
+                "⛽ Калибровка по заправке «до полного»",
                 "🔧 Открыть Car Scanner (127.0.0.1:35000)",
                 "Объём двигателя: 1.5 л",
                 "Объём двигателя: 1.6 л",
@@ -1854,7 +1894,8 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         };
         final float[] vols = {1.5f, 1.6f, 1.8f, 2.0f, 2.4f, 2.5f, 3.0f, 3.5f};
         new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-                .setTitle(String.format(Locale.US, "OBD и Настройки (объём %.1f л)", obdManager.getEngineVolL()))
+                .setTitle(String.format(Locale.US, "OBD и Настройки (объём %.1f л, поправка %s)",
+                        obdManager.getEngineVolL(), formatTrim(trimPct)))
                 .setItems(items, (dialog, which) -> {
                     if (which == 0) {
                         boolean nextSide = !carOnRight;
@@ -1864,24 +1905,35 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
                                 ? "Машина справа (у правого руля), Карта слева"
                                 : "Машина слева, Карта справа", Toast.LENGTH_SHORT).show();
                     } else if (which == 1) {
+                        boolean nextCool = !coolCpu;
+                        prefs.edit().putBoolean(KEY_COOL_CPU, nextCool).apply();
+                        applyCpuThermalProfileAsync();
+                        Toast.makeText(this, nextCool
+                                ? "❄️ Охлаждение ВКЛ: 8 ядер Cortex-A53 (ядра-печки A72 отключены)"
+                                : "Все 10 ядер включены", Toast.LENGTH_LONG).show();
+                    } else if (which == 2) {
                         if (tripLogger != null) {
                             String res = tripLogger.exportAndShareLatest(this);
                             Toast.makeText(this, res, Toast.LENGTH_LONG).show();
                         }
-                    } else if (which == 2) {
+                    } else if (which == 3) {
                         obdManager.forceReconnect();
                         Toast.makeText(this, "Переподключение к ELM327…", Toast.LENGTH_SHORT).show();
-                    } else if (which == 3) {
+                    } else if (which == 4) {
                         boolean next = !autoDvr;
                         prefs.edit().putBoolean(KEY_AUTO_DVR, next).apply();
                         Toast.makeText(this, next ? "Автозапуск «Стражей» ВКЛ" : "Автозапуск «Стражей» ВЫКЛ", Toast.LENGTH_SHORT).show();
-                    } else if (which == 4) {
+                    } else if (which == 5) {
                         obdManager.resetStatistics();
                         Toast.makeText(this, "Статистика расхода и пробега сброшена", Toast.LENGTH_SHORT).show();
-                    } else if (which == 5) {
+                    } else if (which == 6) {
+                        showFuelTrimDialog();
+                    } else if (which == 7) {
+                        showPumpCalibrationDialog();
+                    } else if (which == 8) {
                         launchPackageOrToast("com.ovz.carscanner", "Car Scanner");
                     } else {
-                        int vIdx = which - 6;
+                        int vIdx = which - 9;
                         if (vIdx >= 0 && vIdx < vols.length) {
                             obdManager.setEngineVolL(vols[vIdx]);
                             Toast.makeText(this, String.format(Locale.US, "Установлен объём %.1f л", vols[vIdx]), Toast.LENGTH_SHORT).show();
@@ -1889,6 +1941,81 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
                     }
                 })
                 .setNegativeButton("Закрыть", null)
+                .show();
+    }
+
+    private static String formatTrim(int pct) {
+        return pct == 0 ? "0%" : String.format(Locale.US, "%+d%%", pct);
+    }
+
+    /** Manual ±% fine-tuning of the Speed-Density fuel computer on top of the K20A VE(MAP) curve. */
+    private void showFuelTrimDialog() {
+        if (obdManager == null) return;
+        final int[] steps = {-25, -20, -15, -12, -10, -8, -6, -4, -2, 0, 2, 4, 6, 8, 10, 12, 15, 20, 25};
+        final int cur = obdManager.getFuelTrimPct();
+        final String[] labels = new String[steps.length];
+        int checked = -1;
+        for (int i = 0; i < steps.length; i++) {
+            String hint = steps[i] == 0 ? "  (базовая кривая VE K20A RN3)"
+                    : (steps[i] < 0 ? "  (показывает меньше)" : "  (показывает больше)");
+            labels[i] = formatTrim(steps[i]) + hint;
+            if (steps[i] == cur) checked = i;
+        }
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("🎯 Поправка расхода (сейчас " + formatTrim(cur) + ")")
+                .setSingleChoiceItems(labels, checked, (d, which) -> {
+                    obdManager.setFuelTrimPct(steps[which]);
+                    Toast.makeText(this, "Поправка расхода: " + formatTrim(steps[which])
+                            + " (действует на новые литры)", Toast.LENGTH_SHORT).show();
+                    d.dismiss();
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    /**
+     * Fill-to-full calibration: reset stats on a full tank, drive 150+ km, fill to full again
+     * and enter pump liters -> trim = trim * actual / computed (most accurate method without MAF).
+     */
+    private void showPumpCalibrationDialog() {
+        if (obdManager == null) return;
+        final double computed = obdManager.getTotalLiters();
+        final double km = latestObdData != null ? latestObdData.totalKm : 0.0;
+        final EditText input = new EditText(this);
+        input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        input.setHint("Залито на АЗС, л (например 32.4)");
+        input.setTextColor(Color.WHITE);
+        input.setHintTextColor(Color.parseColor("#94A3B8"));
+        input.setPadding(dp(16), dp(12), dp(16), dp(12));
+        String msg = String.format(Locale.US,
+                "1) На полном баке нажмите «Сбросить статистику».\n"
+                        + "2) Проездите 150+ км, заправьтесь снова ДО ПОЛНОГО (до отсечки пистолета).\n"
+                        + "3) Введите литры с колонки.\n\n"
+                        + "С момента сброса: %.1f км, лаунчер насчитал %.2f л.\nТекущая поправка: %s",
+                km, computed, formatTrim(obdManager.getFuelTrimPct()));
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("⛽ Калибровка по заправке")
+                .setMessage(msg)
+                .setView(input)
+                .setPositiveButton("Применить", (d, w) -> {
+                    double actual;
+                    try {
+                        actual = Double.parseDouble(input.getText().toString().trim().replace(',', '.'));
+                    } catch (Throwable e) {
+                        Toast.makeText(this, "Введите число литров", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    int res = obdManager.calibrateFromPump(actual);
+                    if (res == Integer.MIN_VALUE) {
+                        Toast.makeText(this, "Мало данных: нужно минимум 3 л насчитанных и залитых",
+                                Toast.LENGTH_LONG).show();
+                    } else {
+                        Toast.makeText(this, String.format(Locale.US,
+                                "Готово: насчитано %.2f л, факт %.2f л → поправка %s",
+                                computed, actual, formatTrim(res)), Toast.LENGTH_LONG).show();
+                    }
+                })
+                .setNegativeButton("Отмена", null)
                 .show();
     }
 

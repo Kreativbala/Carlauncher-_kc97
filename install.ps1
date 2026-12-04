@@ -31,8 +31,8 @@ $target = "${DeviceIp}:${Port}"
 & $adb -s $target shell "pm grant com.kc97.carlauncher android.permission.WRITE_EXTERNAL_STORAGE"
 & $adb -s $target shell "pm grant com.kc97.carlauncher android.permission.WRITE_SECURE_SETTINGS"
 & $adb -s $target shell "su 0 sh -c 'mkdir -p /kuser/app/KC97CarLauncher && cp /sdcard/KC97CarLauncher.apk /kuser/app/KC97CarLauncher/KC97CarLauncher.apk && chown -R root:root /kuser/app/KC97CarLauncher && chmod 0755 /kuser/app/KC97CarLauncher && chmod 0644 /kuser/app/KC97CarLauncher/KC97CarLauncher.apk && rm -f /sdcard/KC97CarLauncher.apk'"
-& $adb -s $target shell "su 0 sh -c 'grep -q com.kc97.carlauncher /ksys/etc/accwhitelist.conf || echo com.kc97.carlauncher >> /ksys/etc/accwhitelist.conf'"
-& $adb -s $target shell "su 0 sh -c 'grep -q com.kc97.carlauncher /ksys/etc/recentlist.conf || echo com.kc97.carlauncher >> /ksys/etc/recentlist.conf'"
+& $adb -s $target shell "su 0 sh -c 'for p in com.kc97.carlauncher ru.yandex.music com.spotify.music; do grep -q \$p /ksys/etc/accwhitelist.conf || echo \$p >> /ksys/etc/accwhitelist.conf; grep -q \$p /ksys/etc/recentlist.conf || echo \$p >> /ksys/etc/recentlist.conf; done'"
+& $adb -s $target shell "su 0 sh -c 'echo \"2 0\" > /proc/ppm/policy/userlimit_max_cpu_core 2>/dev/null; echo 2966 > /proc/ppm/policy/thermal_limit 2>/dev/null; echo 0 > /proc/hps/rush_boost_enabled 2>/dev/null; echo 0 > /proc/hps/input_boost_enabled 2>/dev/null; echo 0 > /sys/devices/system/cpu/cpu8/online 2>/dev/null; echo 0 > /sys/devices/system/cpu/cpu9/online 2>/dev/null'"
 & $adb -s $target shell "su 0 setprop persist.adb.tcp.port 5555"
 & $adb -s $target shell "su 0 sh -c 'settings put system FloatBar 0; pm disable-user --user 0 com.kte.floatbar >/dev/null 2>&1'"
 & $adb -s $target shell "su 1000 sh -c 'CLASSPATH=/kuser/app/KC97CarLauncher/KC97CarLauncher.apk app_process /system/bin com.kc97.carlauncher.MainActivity --pin-static-wifi'"
@@ -52,4 +52,4 @@ if ($PushOfflineMaps) {
 }
 
 & $adb -s $target shell "am start -n com.kc97.carlauncher/.MainActivity"
-Write-Host "Installed & launched KC97 Cockpit v3.0 on $target!"
+Write-Host "Installed & launched KC97 Cockpit v3.1 on $target!"

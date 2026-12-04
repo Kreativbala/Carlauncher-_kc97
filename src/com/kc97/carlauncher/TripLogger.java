@@ -27,7 +27,7 @@ import java.util.Locale;
 public class TripLogger {
     private static final String TAG = "KC97_LOG";
     private static final String HEADER =
-            "timestamp,lat,lon,gps_kmh,ecu_kmh,rpm,coolant_c,voltage_v,inst_lph,inst_l100,avg_l100,total_km,total_l,headlamp,handbrake,cpu_c\n";
+            "timestamp,lat,lon,gps_kmh,ecu_kmh,rpm,coolant_c,voltage_v,inst_lph,inst_l100,avg_l100,total_km,total_l,headlamp,handbrake,cpu_c,map_kpa,iat_c,ve,fuel_sys,trim_pct\n";
 
     private final File logDir;
     private final SimpleDateFormat fileFmt = new SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US);
@@ -75,11 +75,17 @@ public class TripLogger {
             double avg = obd != null ? obd.avgL100 : 0.0;
             double km = obd != null ? obd.totalKm : 0.0;
             double lit = obd != null ? obd.totalLiters : 0.0;
+            int map = obd != null ? obd.mapKpa : -1;
+            int iat = (obd != null && obd.iatC > -100) ? obd.iatC : -999;
+            float ve = obd != null ? obd.ve : 0f;
+            int fsys = obd != null ? obd.fuelSys : -1;
+            int trim = obd != null ? obd.fuelTrimPct : 0;
 
             String line = String.format(Locale.US,
-                    "%s,%.5f,%.5f,%d,%d,%d,%d,%.1f,%.2f,%.1f,%.1f,%.2f,%.3f,%d,%d,%d\n",
+                    "%s,%.5f,%.5f,%d,%d,%d,%d,%.1f,%.2f,%.1f,%.1f,%.2f,%.3f,%d,%d,%d,%d,%d,%.3f,%d,%d\n",
                     rowFmt.format(new Date()), lat, lon, gpsKmh, ecuSpd, rpm, cool, volt,
-                    lph, l100, avg, km, lit, headlamp ? 1 : 0, handbrake ? 1 : 0, cpuTempC);
+                    lph, l100, avg, km, lit, headlamp ? 1 : 0, handbrake ? 1 : 0, cpuTempC,
+                    map, iat, ve, fsys, trim);
             writer.write(line);
             rowsWritten++;
 
