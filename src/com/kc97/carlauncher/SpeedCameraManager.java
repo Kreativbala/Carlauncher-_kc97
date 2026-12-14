@@ -2,9 +2,11 @@ package com.kc97.carlauncher;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.res.AssetFileDescriptor;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
+import android.media.MediaPlayer;
 import android.media.ToneGenerator;
 import android.os.Build;
 import android.os.Environment;
@@ -47,6 +49,12 @@ public class SpeedCameraManager {
     private static final String KEY_MARGIN = "overspeed_margin";
     private static final String KEY_AUDIO = "audio_enabled";
     private static final String KEY_VOICE = "voice_enabled";
+    private static final String KEY_VOICE_PACK = "voice_pack";
+
+    public static final String VOICE_ALISA = "alisa";
+    public static final String VOICE_SOFT = "soft";
+    public static final String VOICE_DMITRY = "dmitry";
+
     public static final String GITHUB_RAW_URL =
             "https://raw.githubusercontent.com/Kreativbala/Carlauncher-_kc97/main/cameras/speedcam_kg.txt";
 
@@ -97,12 +105,15 @@ public class SpeedCameraManager {
 
     private volatile List<SpeedCamera> cameras = Collections.emptyList();
     private final Map<Integer, Long> lastSpokenMs = new HashMap<>();
+    private final Map<Integer, Long> lastAdvanceSpokenMs = new HashMap<>();
+    private final Object audioPlayLock = new Object();
 
     private TextToSpeech tts;
     private volatile boolean ttsReady = false;
     private volatile int overspeedMargin;
     private volatile boolean audioEnabled;
     private volatile boolean voiceEnabled;
+    private volatile String voicePack = VOICE_ALISA;
 
     public SpeedCameraManager(Context context) {
         this.ctx = context.getApplicationContext();
@@ -112,6 +123,7 @@ public class SpeedCameraManager {
         this.overspeedMargin = prefs.getInt(KEY_MARGIN, 9); // KG default: 60 -> warn at 69 km/h (fine at 71)
         this.audioEnabled = prefs.getBoolean(KEY_AUDIO, true);
         this.voiceEnabled = prefs.getBoolean(KEY_VOICE, true);
+        this.voicePack = normalizeVoicePack(prefs.getString(KEY_VOICE_PACK, VOICE_ALISA));
 
         File ext = new File(Environment.getExternalStorageDirectory(), "KC97MapCache");
         if (!ext.exists()) ext.mkdirs();
@@ -145,8 +157,26 @@ public class SpeedCameraManager {
     public int getOverspeedMargin() { return overspeedMargin; }
     public boolean isAudioEnabled() { return audioEnabled; }
     public boolean isVoiceEnabled() { return voiceEnabled; }
+    public String getVoicePack() { return voicePack != null ? voicePack : VOICE_ALISA; }
     public int getCameraCount() { return cameras.size(); }
     public List<SpeedCamera> getCameras() { return cameras; }
+
+    private static String normalizeVoicePack(String pack) {
+        if (VOICE_SOFT.equals(pack) || VOICE_DMITRY.equals(pack)) return pack;
+        return VOICE_ALISA;
+    }
+
+    public String getVoicePackLabel() {
+        String p = getVoicePack();
+        if (VOICE_SOFT.equals(p)) return "👩 Светлана (мягкий)";
+        if (VOICE_DMITRY.equals(p)) return "👨 Дмитрий (мужской)";
+        return "👩 Алиса (бодрый)";
+    }
+
+    public void setVoicePack(String pack) {
+        voicePack = normalizeVoicePack(pack);
+        prefs.edit().putString(KEY_VOICE_PACK, voicePack).apply();
+    }
 
     public void setOverspeedMargin(int margin) {
         overspeedMargin = Math.max(0, Math.min(20, margin));
@@ -336,66 +366,141 @@ public class SpeedCameraManager {
         if (bestCam == null) return null;
 
         boolean overspeed = speedKmh >= (bestCam.speedLimit + overspeedMargin);
-        if (overspeed && audioEnabled) {
+        if (audioEnabled) {
             long now = SystemClock.elapsedRealtime();
-            Long prev = lastSpokenMs.get(bestCam.id);
-            if (prev == null || (now - prev) > 25_000L) {
-                lastSpokenMs.put(bestCam.id, now);
-                triggerAudioAlert(bestCam.speedLimit);
+            if (overspeed) {
+                if (lastAdvanceSpokenMs != null) lastAdvanceSpokenMs.put(bestCam.id, now);
+                Long prev = lastSpokenMs != null ? lastSpokenMs.get(bestCam.id) : null;
+                if (prev == null || (now - prev) > 13_000L) {
+                    if (lastSpokenMs != null) lastSpokenMs.put(bestCam.id, now);
+                    triggerAudioAlert(bestCam.speedLimit, true);
+                }
+            } else if (speedKmh >= 18) {
+                // Calm advance voice announcement upon entering the 420m camera zone ("Впереди камера на 60")
+                Long prevAdv = lastAdvanceSpokenMs != null ? lastAdvanceSpokenMs.get(bestCam.id) : null;
+                if (prevAdv == null || (now - prevAdv) > 75_000L) {
+                    if (lastAdvanceSpokenMs != null) lastAdvanceSpokenMs.put(bestCam.id, now);
+                    triggerAudioAlert(bestCam.speedLimit, false);
+                }
             }
         }
         return new CameraAlert(bestCam, (int) Math.round(bestDist), overspeed);
     }
 
     public void testAlertNow() {
-        triggerAudioAlert(60);
+        triggerAudioAlert(60, true);
     }
 
-    private void triggerAudioAlert(final int speedLimit) {
+    public void playAdvanceSampleNow() {
+        triggerAudioAlert(60, false);
+    }
+
+    private void triggerAudioAlert(final int speedLimit, final boolean overspeed) {
         new Thread(() -> {
-            AudioFocusRequest focusReq = null;
-            try {
-                if (audioManager != null) {
-                    if (Build.VERSION.SDK_INT >= 26) {
-                        focusReq = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                                .setAudioAttributes(new AudioAttributes.Builder()
-                                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-                                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                        .build())
-                                .build();
-                        audioManager.requestAudioFocus(focusReq);
-                    } else {
-                        audioManager.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK);
-                    }
-                }
-
-                // Short attention chime first
+            Object lock = audioPlayLock != null ? audioPlayLock : SpeedCameraManager.class;
+            synchronized (lock) {
+                AudioFocusRequest focusReq = null;
                 try {
-                    ToneGenerator tg = new ToneGenerator(AudioManager.STREAM_MUSIC, 88);
-                    tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 260);
-                    Thread.sleep(320);
-                    tg.release();
-                } catch (Throwable ignored) {}
+                    if (audioManager != null) {
+                        if (Build.VERSION.SDK_INT >= 26) {
+                            focusReq = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                                    .setAudioAttributes(new AudioAttributes.Builder()
+                                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                            .build())
+                                    .build();
+                            audioManager.requestAudioFocus(focusReq);
+                        } else {
+                            audioManager.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK);
+                        }
+                    }
 
-                // Spoken Russian warning if TTS is ready and voice enabled
-                if (voiceEnabled && ttsReady && tts != null) {
-                    String phrase = "Снизьте скорость! Камера, " + speedLimit;
-                    tts.speak(phrase, TextToSpeech.QUEUE_FLUSH, null, "cam_" + speedLimit);
-                    Thread.sleep(2400);
-                } else {
-                    Thread.sleep(250);
-                }
-            } catch (Throwable ignored) {
-            } finally {
-                if (audioManager != null) {
-                    if (Build.VERSION.SDK_INT >= 26 && focusReq != null) {
-                        audioManager.abandonAudioFocusRequest(focusReq);
+                    // Short attention chime (double beep for overspeed, soft single tick for advance notice)
+                    try {
+                        ToneGenerator tg = new ToneGenerator(AudioManager.STREAM_MUSIC, overspeed ? 88 : 60);
+                        tg.startTone(overspeed ? ToneGenerator.TONE_PROP_BEEP2 : ToneGenerator.TONE_PROP_ACK, overspeed ? 240 : 110);
+                        Thread.sleep(overspeed ? 280 : 140);
+                        tg.release();
+                    } catch (Throwable ignored) {}
+
+                    // 100% offline bundled neural Russian voice ("Алиса" / "Светлана" / "Дмитрий"), falling back to TTS if ever missing
+                    if (voiceEnabled) {
+                        boolean played = playBundledVoiceClip(speedLimit, overspeed);
+                        if (!played && ttsReady && tts != null) {
+                            String phrase = overspeed
+                                    ? ("Снизьте скорость! Камера на " + speedLimit)
+                                    : ("Впереди камера на " + speedLimit);
+                            tts.speak(phrase, TextToSpeech.QUEUE_FLUSH, null, "cam_" + speedLimit);
+                            Thread.sleep(2300);
+                        }
                     } else {
-                        audioManager.abandonAudioFocus(null);
+                        Thread.sleep(200);
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    if (audioManager != null) {
+                        if (Build.VERSION.SDK_INT >= 26 && focusReq != null) {
+                            audioManager.abandonAudioFocusRequest(focusReq);
+                        } else {
+                            audioManager.abandonAudioFocus(null);
+                        }
                     }
                 }
             }
         }, "SpeedCam-Audio").start();
+    }
+
+    private boolean playBundledVoiceClip(int speedLimit, boolean overspeed) {
+        if (ctx == null) return false;
+        String pack = getVoicePack();
+        String prefix = overspeed ? "over_" : "ahead_";
+        String specific = "voice_ru/" + pack + "/" + prefix + speedLimit + ".mp3";
+        String generic = "voice_ru/" + pack + "/" + prefix + "gen.mp3";
+
+        AssetFileDescriptor afd = null;
+        try {
+            afd = ctx.getAssets().openFd(specific);
+        } catch (Throwable ignored) {
+            try {
+                afd = ctx.getAssets().openFd(generic);
+            } catch (Throwable ignored2) {
+                return false;
+            }
+        }
+
+        MediaPlayer mp = new MediaPlayer();
+        try {
+            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            if (Build.VERSION.SDK_INT >= 21) {
+                mp.setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build());
+            } else {
+                mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
+            }
+            mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
+            try { afd.close(); } catch (Throwable ignored) {}
+            afd = null;
+            mp.setVolume(1.0f, 1.0f);
+            mp.setOnCompletionListener(player -> latch.countDown());
+            mp.setOnErrorListener((player, what, extra) -> {
+                latch.countDown();
+                return true;
+            });
+            mp.prepare();
+            mp.start();
+            latch.await(5000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+            return true;
+        } catch (Throwable e) {
+            Log.w(TAG, "Bundled voice clip playback error: " + e.getMessage());
+            return false;
+        } finally {
+            if (afd != null) {
+                try { afd.close(); } catch (Throwable ignored) {}
+            }
+            try { mp.release(); } catch (Throwable ignored) {}
+        }
     }
 
     public void shutdown() {

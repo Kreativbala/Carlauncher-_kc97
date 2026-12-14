@@ -5,7 +5,7 @@
 **Ultra-lightweight dark automotive launcher for Android head units (KTE / KC97 / MT6797 / Android 8.0+)**  
 *Native Canvas Map, Traffic & SpeedCams (0 WebViews) • Auto-Connect Blue ELM327 v1.5 (`goc_spp`) • Full-Width 2-Row Media Deck with Like ♥ • Auto-Night Headlights*
 
-[![Version](https://img.shields.io/badge/version-3.1-00D4FF?style=for-the-badge)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.2-00D4FF?style=for-the-badge)](CHANGELOG.md)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-34D399?style=for-the-badge)](#requirements--build-from-source)
 [![APK Size](https://img.shields.io/badge/APK%20size-~100%20KB-F59E0B?style=for-the-badge)](KC97-Cockpit-Launcher.apk)
 [![RAM Usage](https://img.shields.io/badge/RAM-~50%20MB%20(0%20WebViews)-8B5CF6?style=for-the-badge)](docs/ARCHITECTURE.en.md)
@@ -61,7 +61,8 @@ Many aftermarket Chinese Android head units (e.g., **KC97 / X20G_CJ01_KTE / Heli
 ### 3. Native Dark Map, Point B Routing, Safe City Cameras & CSV Black Box
 - **Pure Canvas Map (`NativeMapView`, EPSG:3395):** live Yandex Traffic, offline cache `/sdcard/KC97MapCache` (`.nomedia` protected), clean map with `KteAutoFloatBar` disabled.
 - **Point B Routing (`🏁 Маршрут`):** address search, Home/Work presets, offline Chuy & Issyk-Kul cities, map long-press, offline Boom Gorge highway fallback, and 1-tap Yandex Navigator handoff.
-- **Safe City Speed Cameras (`📷 Камеры`):** direction-aware **420 m lookahead**, configurable alert margin (default **`+9 km/h`**), Russian TTS voice + chime with music ducking.
+- **Safe City Speed Cameras with 3 Bundled Neural Russian Voices (`📷 Камеры`, v3.2):** 100% offline studio neural voice packs bundled inside the APK (**👩 Alisa**, **👩 Svetlana**, **👨 Dmitry**) — announces *"Впереди камера на 60"* upon entering the **420 m** direction-aware cone and *"Снизьте скорость! Камера на 60!"* when exceeding the alert margin (default **`+9 km/h`**), with smooth music ducking.
+- **Smart Adaptive `65°C` `MT6797` Thermal Governor (v3.2):** keeps all 10 cores active below `65°C` for fast cold app launches without ANR dialogs, automatically parking the 2 `Cortex-A72` furnace cores at `≥ 65°C` (`≤ 56°C` release).
 - **Managed Dashcam (`com.fvision.camera`):** launches on boot/ACC wake and auto-minimizes back to KC97 Cockpit after 4s.
 - **1 Hz CSV Trip Logger (`/sdcard/KC97Logs/`):** silent telemetry black box with 1-tap Share export.
 

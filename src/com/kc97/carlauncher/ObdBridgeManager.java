@@ -111,6 +111,9 @@ public class ObdBridgeManager {
     private long lastSampleMs = 0L;
     private long lastPersistMs = 0L;
     private int lastIatC = 25;
+    private volatile float lastGpsSpeedKmh = -1f;
+    private volatile float lastGpsAccM = 99f;
+    private volatile long lastGpsFixMs = 0L;
 
     public ObdBridgeManager(Context ctx, String mac, ObdListener listener) {
         this.prefs = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
@@ -161,6 +164,30 @@ public class ObdBridgeManager {
     public double getTotalLiters() {
         synchronized (statsLock) {
             return latest.totalLiters;
+        }
+    }
+
+    /**
+     * Receives 1 Hz floating-point GNSS Doppler speed & step distance from MainActivity:
+     * 1) Bridges the first ~10-18s of warm-restart driving before ELM327 + ISO-9141 5-baud BUS INIT completes,
+     *    recovering the ~7 km/tank previously missed on immediate rollouts.
+     * 2) Supplies exact non-truncated speed when ECU is live (compensating PID 010D integer floor() ~6 km/tank).
+     */
+    public void onGpsSample(float exactSpeedKmh, float accuracyM, double deltaMeters) {
+        lastGpsSpeedKmh = exactSpeedKmh;
+        lastGpsAccM = accuracyM;
+        lastGpsFixMs = SystemClock.elapsedRealtime();
+
+        if ((!latest.ecuReady || !latest.connected) && !sleeping
+                && exactSpeedKmh >= 6.0f && accuracyM < 20f
+                && deltaMeters >= 1.8 && deltaMeters <= 120.0) {
+            double dKm = deltaMeters / 1000.0;
+            double dLit = dKm * 0.088 * (1.0 + fuelTrimPct / 100.0);
+            synchronized (statsLock) {
+                latest.totalKm += dKm;
+                latest.totalLiters += dLit;
+                recomputeAvgLocked();
+            }
         }
     }
 
@@ -713,7 +740,16 @@ public class ObdBridgeManager {
                         // Accumulate persistent long-term stats whenever engine is running
                         if (dtSec > 0.0 && rpm > 150) {
                             double dLiters = lph * (dtSec / 3600.0);
-                            double dKm = (spdKmh > 0 ? spdKmh : 0) * (dtSec / 3600.0);
+                            double effSpdKmh = 0.0;
+                            if (spdKmh > 0) {
+                                boolean freshGps = (nowMs - lastGpsFixMs) <= 2500L
+                                        && lastGpsAccM < 20f
+                                        && lastGpsSpeedKmh >= 2.0f
+                                        && Math.abs(lastGpsSpeedKmh - spdKmh) <= 5.5f;
+                                // Prefer exact float GNSS Doppler speed; otherwise add +0.45 km/h to compensate PID 010D byte floor()
+                                effSpdKmh = freshGps ? lastGpsSpeedKmh : (spdKmh + 0.45);
+                            }
+                            double dKm = effSpdKmh * (dtSec / 3600.0);
                             synchronized (statsLock) {
                                 latest.totalLiters += dLiters;
                                 latest.totalKm += dKm;

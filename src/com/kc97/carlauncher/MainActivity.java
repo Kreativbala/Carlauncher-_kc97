@@ -89,6 +89,7 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
     private boolean activityResumed = false;
     private boolean userManuallyOpenedDvr = false;
     private long wakeAutoMinimizeUntilMs = 0L;
+    private volatile Boolean a72ParkedByThermal = null;
 
     private final BroadcastReceiver screenWakeReceiver = new BroadcastReceiver() {
         @Override
@@ -100,7 +101,8 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
                 if (obdManager != null) obdManager.onAccSleep();
             } else if (Intent.ACTION_SCREEN_ON.equals(act) || Intent.ACTION_USER_PRESENT.equals(act)) {
                 userManuallyOpenedDvr = false;
-                applyCpuThermalProfileAsync();
+                a72ParkedByThermal = null;
+                evaluateAdaptiveCpuCooling(readCpuTempC());
                 CarMediaListenerService.ensurePermissionAndBind(MainActivity.this);
                 triggerManagedDvrAutostart(true);
                 if (obdManager != null) {
@@ -396,6 +398,7 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
                 String bootCmd = "echo 25 > /proc/sys/vm/swappiness; "
                         + "setprop persist.adb.tcp.port 5555 2>/dev/null; "
                         + "settings put system FloatBar 0 2>/dev/null; "
+                        + "settings put secure anr_show_background 0 2>/dev/null; "
                         + "pm disable-user --user 0 com.kte.floatbar >/dev/null 2>&1; "
                         + "for p in com.kc97.carlauncher ru.yandex.music com.spotify.music; do "
                         + "grep -q $p /ksys/etc/accwhitelist.conf 2>/dev/null || echo $p >> /ksys/etc/accwhitelist.conf; "
@@ -404,21 +407,44 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
                 Process p = Runtime.getRuntime().exec(new String[]{"su", "0", "sh", "-c", bootCmd});
                 p.waitFor();
             } catch (Throwable ignored) {}
-            applyCpuThermalProfileAsync();
+            evaluateAdaptiveCpuCooling(readCpuTempC());
             ensureHomeWifiStaticIp();
         }).start();
     }
 
     /**
-     * MT6797 Helio X20 Cool 8-Core Thermal Profile:
-     * Disables Cluster 2 (2x Cortex-A72 @ 2.31 GHz, which draws 6.44W and heats the fanless SoC to 91C)
-     * via MediaTek kernel PPM + HPS, keeping all 8 cool Cortex-A53 cores (cpu0..cpu7, max 2.97W -> ~52-62C).
+     * Smart Temperature-Adaptive MT6797 Helio X20 Thermal Governor (with 65°C / 56°C hysteresis):
+     * - While CPU < 65°C (cold boot / normal driving): ALL 10 cores (including 2x Cortex-A72 @ 2.31 GHz) stay
+     *   ENABLED so Yandex Music, Spotify & Navigator launch 2.5x faster (~3s) without "Закрыть / Подождать" ANR!
+     * - Once CPU >= 65°C: automatically parks Cluster 2 (2x Cortex-A72) and caps SoC power at 2966 mW so the
+     *   fanless dashboard never climbs to 85-91°C, re-enabling A72 once cooled to <= 56°C.
      */
-    private void applyCpuThermalProfileAsync() {
-        final boolean coolOn = prefs == null || prefs.getBoolean(KEY_COOL_CPU, true);
+    private void evaluateAdaptiveCpuCooling(int tempC) {
+        boolean smartCool = prefs == null || prefs.getBoolean(KEY_COOL_CPU, true);
+        if (!smartCool) {
+            if (a72ParkedByThermal == null || a72ParkedByThermal) {
+                a72ParkedByThermal = false;
+                setA72CoresParkedAsync(false);
+            }
+            return;
+        }
+        if (tempC >= 65) {
+            if (a72ParkedByThermal == null || !a72ParkedByThermal) {
+                a72ParkedByThermal = true;
+                setA72CoresParkedAsync(true);
+            }
+        } else if (tempC <= 56 || a72ParkedByThermal == null) {
+            if (a72ParkedByThermal == null || a72ParkedByThermal) {
+                a72ParkedByThermal = false;
+                setA72CoresParkedAsync(false);
+            }
+        }
+    }
+
+    private void setA72CoresParkedAsync(final boolean parkA72) {
         new Thread(() -> {
             try {
-                String cmd = coolOn
+                String cmd = parkA72
                         ? ("echo '2 0' > /proc/ppm/policy/userlimit_max_cpu_core 2>/dev/null; "
                         + "echo 2966 > /proc/ppm/policy/thermal_limit 2>/dev/null; "
                         + "echo 0 > /proc/hps/rush_boost_enabled 2>/dev/null; "
@@ -1528,6 +1554,7 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         int tempC = readCpuTempC();
         if (tempC > 0) {
             lastCpuTempC = tempC;
+            evaluateAdaptiveCpuCooling(tempC);
             tvTemp.setText("CPU " + tempC + "°C");
             if (tempC >= 75) {
                 tvTemp.setTextColor(Color.parseColor("#FB7185"));
@@ -1686,7 +1713,7 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         if (locationManager == null) return;
         try {
             if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 2f, this);
+                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, this);
             }
             if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
                 locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 5000L, 10f, this);
@@ -1716,38 +1743,35 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
     @Override
     public void onLocationChanged(Location location) {
         if (location == null) return;
-        int rawGpsSpd = location.hasSpeed() ? Math.round(location.getSpeed() * 3.6f) : 0;
+        float rawExactGpsKmh = location.hasSpeed() ? (location.getSpeed() * 3.6f) : 0f;
+        int rawGpsSpd = Math.round(rawExactGpsKmh);
         float acc = location.hasAccuracy() ? location.getAccuracy() : 99f;
 
         int spd;
         if (obdEcuReady) {
-            // ECU wheel speed sensor is live: zero parked/red-light GPS drift!
-            if (obdRpm < 150 && obdEcuSpeedKmh == 0) {
+            // ECU wheel speed sensor (010D) is live: if gearbox output shaft says 0 km/h, car is 100% stationary!
+            if (obdEcuSpeedKmh == 0) {
                 spd = 0;
                 gpsMoveStreak = 0;
-            } else if (obdEcuSpeedKmh == 0) {
-                spd = (rawGpsSpd >= 10 && acc < 20f) ? rawGpsSpd : 0;
-                if (spd == 0) gpsMoveStreak = 0;
             } else {
-                spd = (rawGpsSpd >= 3 && acc < 30f) ? rawGpsSpd : obdEcuSpeedKmh;
-                gpsMoveStreak = 2;
+                spd = (rawGpsSpd >= 3 && acc < 25f && Math.abs(rawGpsSpd - obdEcuSpeedKmh) <= 8) ? rawGpsSpd : obdEcuSpeedKmh;
+                gpsMoveStreak = 3;
             }
         } else {
-            // Ignition OFF / OBD not locked: strict GPS stationary deadband + hysteresis
+            // Pre-ECU morning warmup / ignition OFF: strict 3-fix GPS stationary deadband so roof multipath never shows 5 km/h
             if (currentSpeedKmh == 0) {
-                int startThresh = acc > 25f ? 9 : 6;
-                if (rawGpsSpd >= 10 && acc < 25f) {
-                    gpsMoveStreak = 2;
+                if (rawGpsSpd >= 14 && acc < 16f) {
+                    gpsMoveStreak = 3;
                     spd = rawGpsSpd;
-                } else if (rawGpsSpd >= startThresh && acc < 30f) {
+                } else if (rawGpsSpd >= 8 && acc < 20f) {
                     gpsMoveStreak++;
-                    spd = (gpsMoveStreak >= 2) ? rawGpsSpd : 0;
+                    spd = (gpsMoveStreak >= 3) ? rawGpsSpd : 0;
                 } else {
                     gpsMoveStreak = 0;
                     spd = 0;
                 }
             } else {
-                if (rawGpsSpd < 3) {
+                if (rawGpsSpd < 5) {
                     gpsMoveStreak = 0;
                     spd = 0;
                 } else {
@@ -1763,15 +1787,20 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
             altitudeMeters = (int) Math.round(location.getAltitude());
         }
 
-        // Accumulate trip distance accurately (ignore GPS jitter when parked)
-        if (lastTripLocation != null && spd >= 5 && acc < 35f) {
+        // Accumulate trip distance accurately (ignore GPS jitter when parked) & feed ObdBridgeManager for exact odometer!
+        float stepMeters = 0f;
+        if (lastTripLocation != null && acc < 35f) {
             float d = lastTripLocation.distanceTo(location);
-            if (d > 3f && d < 500f) {
+            if (spd >= 5 && d > 1.8f && d < 500f) {
                 tripDistanceMeters += d;
+                stepMeters = d;
             }
         }
         if (acc < 40f) {
             lastTripLocation = location;
+        }
+        if (obdManager != null) {
+            obdManager.onGpsSample(rawExactGpsKmh, acc, stepMeters);
         }
 
         tvSpeed.setText(String.valueOf(spd));
@@ -1875,7 +1904,7 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         final int trimPct = obdManager.getFuelTrimPct();
         final String[] items = {
                 "↔ Руль: " + (carOnRight ? "ПРАВЫЙ (Машина справа, Карта слева)" : "ЛЕВЫЙ (Машина слева, Карта справа)"),
-                "❄️ Охлаждение CPU (8 ядер, без печки A72): " + (coolCpu ? "ВКЛ" : "ВЫКЛ"),
+                "❄️ Умное охлаждение CPU (авто от 65°C): " + (coolCpu ? "ВКЛ" : "ВЫКЛ"),
                 "📤 Экспорт логов поездки (CSV, файлов: " + logCount + ")",
                 "🔌 Переподключить OBD (ELM327)",
                 "🎥 Автозапуск «Стражей» + свернуть: " + (autoDvr ? "ВКЛ" : "ВЫКЛ"),
@@ -1907,10 +1936,11 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
                     } else if (which == 1) {
                         boolean nextCool = !coolCpu;
                         prefs.edit().putBoolean(KEY_COOL_CPU, nextCool).apply();
-                        applyCpuThermalProfileAsync();
+                        a72ParkedByThermal = null;
+                        evaluateAdaptiveCpuCooling(readCpuTempC());
                         Toast.makeText(this, nextCool
-                                ? "❄️ Охлаждение ВКЛ: 8 ядер Cortex-A53 (ядра-печки A72 отключены)"
-                                : "Все 10 ядер включены", Toast.LENGTH_LONG).show();
+                                ? "❄️ Умное охлаждение ВКЛ: 10 ядер до 65°C, авто-отключение A72 выше 65°C"
+                                : "Все 10 ядер включены постоянно", Toast.LENGTH_LONG).show();
                     } else if (which == 2) {
                         if (tripLogger != null) {
                             String res = tripLogger.exportAndShareLatest(this);
@@ -2059,7 +2089,8 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
             tripLogger.recordSample(mapView.getCarLat(), mapView.getCarLon(), currentSpeedKmh,
                     d, lastHeadlampOn, lastHandbrakeOn, lastCpuTempC);
         }
-        if (obdEcuReady && obdEcuSpeedKmh == 0 && obdRpm < 150 && currentSpeedKmh != 0) {
+        // Snap any pre-ECU morning GPS multipath drift straight to 0 even when warming up at 1400 RPM!
+        if (obdEcuReady && obdEcuSpeedKmh == 0 && currentSpeedKmh != 0) {
             currentSpeedKmh = 0;
             gpsMoveStreak = 0;
             tvSpeed.setText("0");
@@ -2325,24 +2356,21 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
                 ? (speedCameraManager.isVoiceEnabled() ? "Голос + сигнал ВКЛ" : "Только сигнал ВКЛ")
                 : "Звук ВЫКЛ";
         String[] items = {
+                "🗣 Голос камер: " + speedCameraManager.getVoicePackLabel(),
+                "🔔 Проверить голос предупреждения («Алиса» / «Дмитрий»)",
+                "⚡ Порог превышения: +" + margin + " км/ч (60 → " + (60 + margin) + ")",
+                "🔊 Режим звука: " + audioStr,
                 "🔄 Обновить базу камер с GitHub (сейчас: " + speedCameraManager.getCameraCount() + ")",
                 "📷 + Добавить камеру здесь (текущий GPS)",
-                "⚡ Порог предупреждения: +" + margin + " км/ч (60 → " + (60 + margin) + ")",
-                "🔊 Оповещение: " + audioStr,
-                "🔔 Проверить звук / голос предупреждения",
                 "🗺 Докачать офлайн-карту (Чуй + Боом + Иссык-Куль)"
         };
         new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-                .setTitle("📷 Камеры и Офлайн-карты")
+                .setTitle("📷 Камеры и Голосовая озвучка")
                 .setItems(items, (d, which) -> {
                     if (which == 0) {
-                        Toast.makeText(this, "Загрузка базы камер с GitHub…", Toast.LENGTH_SHORT).show();
-                        speedCameraManager.updateFromGitHubAsync((ok, msg, total) -> {
-                            refreshCamerasOnMap();
-                            Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
-                        });
+                        showVoicePackPickerDialog();
                     } else if (which == 1) {
-                        showAddCameraHereDialog();
+                        speedCameraManager.testAlertNow();
                     } else if (which == 2) {
                         showMarginPickerDialog();
                     } else if (which == 3) {
@@ -2358,12 +2386,49 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
                             Toast.makeText(this, "Звук камер выключен (только экран)", Toast.LENGTH_SHORT).show();
                         }
                     } else if (which == 4) {
-                        speedCameraManager.testAlertNow();
+                        Toast.makeText(this, "Загрузка базы камер с GitHub…", Toast.LENGTH_SHORT).show();
+                        speedCameraManager.updateFromGitHubAsync((ok, msg, total) -> {
+                            refreshCamerasOnMap();
+                            Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+                        });
                     } else if (which == 5) {
+                        showAddCameraHereDialog();
+                    } else if (which == 6) {
                         startOfflineMapSyncDialog();
                     }
                 })
                 .setNegativeButton("Закрыть", null)
+                .show();
+    }
+
+    private void showVoicePackPickerDialog() {
+        if (speedCameraManager == null) return;
+        final String[] codes = {
+                SpeedCameraManager.VOICE_ALISA,
+                SpeedCameraManager.VOICE_SOFT,
+                SpeedCameraManager.VOICE_DMITRY
+        };
+        final String[] labels = {
+                "👩 Алиса — бодрый женский (как в Навигаторе)",
+                "👩 Светлана — мягкий спокойный женский",
+                "👨 Дмитрий — чёткий мужской диктор"
+        };
+        String cur = speedCameraManager.getVoicePack();
+        int checked = 0;
+        for (int i = 0; i < codes.length; i++) {
+            if (codes[i].equals(cur)) checked = i;
+        }
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("🗣 Выберите голос озвучки камер")
+                .setSingleChoiceItems(labels, checked, (d, which) -> {
+                    speedCameraManager.setVoicePack(codes[which]);
+                    speedCameraManager.setAudioEnabled(true);
+                    speedCameraManager.setVoiceEnabled(true);
+                    Toast.makeText(this, "Выбран голос: " + speedCameraManager.getVoicePackLabel(), Toast.LENGTH_SHORT).show();
+                    speedCameraManager.playAdvanceSampleNow();
+                    d.dismiss();
+                })
+                .setNegativeButton("Отмена", null)
                 .show();
     }
 

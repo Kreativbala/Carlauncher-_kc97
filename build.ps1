@@ -59,7 +59,7 @@ $linkArgs = @(
     "--java", "$build\gen"
 )
 if (Test-Path "$proj\assets") {
-    $linkArgs += @("-A", "$proj\assets")
+    $linkArgs += @("-A", "$proj\assets", "-0", "mp3")
 }
 $linkArgs += "$build\res\res.zip"
 & $aapt2 @linkArgs

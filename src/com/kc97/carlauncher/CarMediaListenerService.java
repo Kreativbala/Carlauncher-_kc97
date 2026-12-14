@@ -706,7 +706,7 @@ public class CarMediaListenerService extends NotificationListenerService {
             Log.w(TAG, "MediaBrowser lookup note: " + e.getMessage());
         }
 
-        // 3. Guaranteed fallback at 3.2s: if background session didn't start audio (e.g. cold boot before login/wave init),
+        // 3. Guaranteed fallback at 4.5s: if background session didn't start audio (e.g. cold boot before login/wave init),
         // fire autoplay deep-link / MediaStore PLAY_FROM_SEARCH and bring KC97 Cockpit right back to front!
         mainHandler.postDelayed(() -> {
             coldStartInProgress = false;
@@ -715,7 +715,7 @@ public class CarMediaListenerService extends NotificationListenerService {
             } else if (instance != null) {
                 instance.refreshAllSources();
             }
-        }, 3200L);
+        }, 4500L);
     }
 
     /**
@@ -761,8 +761,8 @@ public class CarMediaListenerService extends NotificationListenerService {
             KeyEvent downEv = new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY, 0);
             KeyEvent upEv = new KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY, 0);
 
-            // IMPORTANT: Send ONLY BroadcastReceiver intents (NEVER startForegroundService on 3rd-party Media3
-            // services on Android 8.0, as ActivityManager kills the app with ANR if startForeground() isn't called in 5s!).
+            // IMPORTANT: Do NOT set FLAG_RECEIVER_FOREGROUND here! Keeping the broadcast on Android's background
+            // queue preserves the 60s receiver timeout instead of the 10s foreground ANR dialog ("Закрыть / Подождать").
             Intent query = new Intent(Intent.ACTION_MEDIA_BUTTON).setPackage(targetPkg);
             List<ResolveInfo> receivers = pm.queryBroadcastReceivers(query, 0);
             if (receivers != null) {
@@ -770,10 +770,10 @@ public class CarMediaListenerService extends NotificationListenerService {
                     if (ri.activityInfo == null) continue;
                     ComponentName cn = new ComponentName(ri.activityInfo.packageName, ri.activityInfo.name);
                     Intent d = new Intent(Intent.ACTION_MEDIA_BUTTON).setComponent(cn)
-                            .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES | Intent.FLAG_RECEIVER_FOREGROUND)
+                            .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
                             .putExtra(Intent.EXTRA_KEY_EVENT, downEv);
                     Intent u = new Intent(Intent.ACTION_MEDIA_BUTTON).setComponent(cn)
-                            .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES | Intent.FLAG_RECEIVER_FOREGROUND)
+                            .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
                             .putExtra(Intent.EXTRA_KEY_EVENT, upEv);
                     appCtx.sendBroadcast(d);
                     appCtx.sendBroadcast(u);
@@ -819,8 +819,8 @@ public class CarMediaListenerService extends NotificationListenerService {
 
         if (!launched) return;
 
-        // Nudge play() once the app finishes cold initialization, then auto-minimize back to KC97 Cockpit!
-        int[] playNudgesMs = {2000, 3600};
+        // Nudge play() via MediaController once the app finishes cold initialization, then auto-minimize back to KC97 Cockpit!
+        int[] playNudgesMs = {2400, 4200};
         for (int delay : playNudgesMs) {
             mainHandler.postDelayed(() -> {
                 if (instance != null) instance.refreshAllSources();
@@ -831,8 +831,6 @@ public class CarMediaListenerService extends NotificationListenerService {
                             c.getTransportControls().play();
                             c.getTransportControls().playFromSearch("", new Bundle());
                         } catch (Throwable ignored) {}
-                    } else {
-                        sendExplicitWakeMediaPlay(appCtx, targetPkg);
                     }
                 }
             }, delay);
