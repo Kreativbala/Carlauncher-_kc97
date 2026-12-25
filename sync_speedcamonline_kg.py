@@ -14,9 +14,18 @@ import subprocess
 import sys
 import urllib.request
 
+MIN_EXPECTED_CAMERAS = 500
+
 CTX = ssl.create_default_context()
-CTX.check_hostname = False
-CTX.verify_mode = ssl.CERT_NONE
+if "--insecure" in sys.argv:
+    CTX.check_hostname = False
+    CTX.verify_mode = ssl.CERT_NONE
+
+# Verified field overrides on M-41 Bishkek-Kara-Balta corridor:
+# Sadovoe (42.85298, 74.19996) only fires eastbound (86 deg toward Bishkek); suppress false westbound twin (266 deg).
+EXCLUDED_COORDS_BEARINGS = [
+    (74.19905, 42.85304, 266),
+]
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
@@ -92,9 +101,10 @@ def main():
         print(f"  Сектор {idx}/{len(KG_TILES)} ({left}..{right}, {bottom}..{top}): накоплено объектов {len(cams_by_uuid)}, секторов луча {len(cones_by_uuid)}")
 
     parsed = []
-    # Keep verified user M-41 cameras first
+    # Keep verified user M-41 cameras first (Belovodskoe eastbound, Sadovoe eastbound-only, Sokuluk westbound)
     seed_cameras = [
         (74.16440, 42.84782, 1, 60, 1, 85),
+        (74.19996, 42.85298, 1, 60, 1, 86),
         (74.36683, 42.86806, 1, 60, 1, 265),
     ]
     for sc in seed_cameras:
@@ -163,17 +173,36 @@ def main():
                 dir_type = 0
                 direction = 0
 
+        # Skip field-verified false directional duplicates (e.g. Sadovoe westbound 266 deg)
+        excluded_manual = False
+        for ex_lon, ex_lat, ex_brg in EXCLUDED_COORDS_BEARINGS:
+            if dist_m(lon, lat, ex_lon, ex_lat) < 35.0:
+                diff_b = abs(((direction - ex_brg + 540) % 360) - 180)
+                if dir_type == 1 and diff_b <= 35:
+                    excluded_manual = True
+                    break
+        if excluded_manual:
+            skipped_deleted += 1
+            continue
+
         # Deduplicate exact same pole+direction within 12 meters & 25 degrees
         dup = False
         for ex_lon, ex_lat, _, _, ex_dt, ex_dir in parsed:
             if dist_m(lon, lat, ex_lon, ex_lat) < 12.0:
-                if ex_dt == dir_type and abs(ex_dir - direction) <= 25:
+                diff_b = abs(((direction - ex_dir + 540) % 360) - 180)
+                if ex_dt == dir_type and (dir_type == 0 or diff_b <= 25):
                     dup = True
                     break
         if dup:
             continue
 
         parsed.append((lon, lat, cam_type, spd, dir_type, direction))
+
+    if len(parsed) < MIN_EXPECTED_CAMERAS:
+        raise RuntimeError(
+            f"АВАРИЙНАЯ ОСТАНОВКА: получено всего {len(parsed)} камер (< {MIN_EXPECTED_CAMERAS}). "
+            "Существующая база cameras/speedcam_kg.txt НЕ перезаписана!"
+        )
 
     lines = [
         "# KC97 Cockpit Complete Kyrgyzstan SpeedCam Database (SpeedCamOnLine.ru KG Live Sync)",
@@ -185,8 +214,11 @@ def main():
         lines.append(f"{i},{lon:.5f},{lat:.5f},{tp},{sp},{dt},{dr}")
 
     content = "\n".join(lines) + "\n"
-    (repo_dir / "cameras" / "speedcam_kg.txt").write_text(content, encoding="utf-8")
-    (repo_dir / "assets" / "speedcam_kg.txt").write_text(content, encoding="utf-8")
+    for rel_target in [("cameras", "speedcam_kg.txt"), ("assets", "speedcam_kg.txt")]:
+        dst = repo_dir.joinpath(*rel_target)
+        tmp = dst.with_suffix(".txt.tmp")
+        tmp.write_text(content, encoding="utf-8")
+        tmp.replace(dst)
 
     with_dir = sum(1 for c in parsed if c[4] == 1)
     print(f"\nГОТОВО! Сохранено активных камер по Кыргызстану: {len(parsed)} (из них с точным лучом направления: {with_dir}).")

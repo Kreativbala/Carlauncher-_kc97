@@ -5,9 +5,9 @@
 **Ultra-lightweight dark automotive launcher for Android head units (KTE / KC97 / MT6797 / Android 8.0+)**  
 *Native Canvas Map, Traffic & SpeedCams (0 WebViews) • Auto-Connect Blue ELM327 v1.5 (`goc_spp`) • Full-Width 2-Row Media Deck with Like ♥ • Auto-Night Headlights*
 
-[![Version](https://img.shields.io/badge/version-3.2-00D4FF?style=for-the-badge)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.3-00D4FF?style=for-the-badge)](CHANGELOG.md)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-34D399?style=for-the-badge)](#requirements--build-from-source)
-[![APK Size](https://img.shields.io/badge/APK%20size-~100%20KB-F59E0B?style=for-the-badge)](KC97-Cockpit-Launcher.apk)
+[![APK Size](https://img.shields.io/badge/APK%20size-~1.5%20MB%20(3%20voices)-F59E0B?style=for-the-badge)](KC97-Cockpit-Launcher.apk)
 [![RAM Usage](https://img.shields.io/badge/RAM-~50%20MB%20(0%20WebViews)-8B5CF6?style=for-the-badge)](docs/ARCHITECTURE.en.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-94A3B8?style=for-the-badge)](LICENSE)
 
@@ -25,7 +25,7 @@
 
 Many aftermarket Chinese Android head units (e.g., **KC97 / X20G_CJ01_KTE / Helio X20 MT6797** running Android 8.0) ship with heavy stock or WebView-based launchers that burn 50–130% CPU, eat 500 MB–1 GB of RAM, overheat the SoC, fail to auto-connect cheap blue **Bluetooth ELM327 v1.5** adapters over the external **SD-968** Bluetooth chip, and drop `NotificationListenerService` permissions after reboots.
 
-**KC97 Cockpit** solves all of this in a single **~100 KB** pure-Java APK with **zero external dependencies** and **zero WebViews**:
+**KC97 Cockpit** solves all of this in a single **~1.5 MB** pure-Java APK (~120 KB bytecode + 66 bundled studio Russian voice MP3 clips) with **zero external dependencies** and **zero WebViews**:
 - **~0% idle CPU**, cool SoC temperatures, instant startup.
 - Custom Canvas dark map + live traffic + Point B routing + offline disk cache.
 - Binary-verified **SD-968 `/dev/socket/goc_spp` ELM327 driver** (exact 12-byte MAC frame without `\r\n`) + transparent **TCP bridge (`127.0.0.1:35000`)** for Car Scanner ELM OBD2.
@@ -33,7 +33,7 @@ Many aftermarket Chinese Android head units (e.g., **KC97 / X20G_CJ01_KTE / Heli
 
 ---
 
-## Key Features (v3.0)
+## Key Features (v3.3)
 
 ### 0. Right-Hand Drive (RHD) Cockpit Ergonomics + 1-Tap RHD/LHD Switcher (v3.0)
 - **OEM-standard Right-Hand Drive layout by default (calibrated for Honda Stream RN3):**
@@ -54,14 +54,14 @@ Many aftermarket Chinese Android head units (e.g., **KC97 / X20G_CJ01_KTE / Heli
 - **100% Automatic Cold-Boot & Wake OBD-II Connect (`sdsdk968` 12-Byte Fix):**
   - Disassembly of `/ksys/bin/sdsdk968` (`sub_97c0` @ `0x0097e8`: `cmp r1, #0xc`) revealed `/dev/socket/goc_spp` only calls `bt_spp_connect()` when the initial write is **strictly 12 ASCII bytes without `\r\n`**.
   - Enforces a process-wide single `ObdBridgeManager` instance (immune to MediaTek 4G SIM `mcc|mnc` config recreations) and cleanly closes SPP on `ACTION_SCREEN_OFF` (`ACC` sleep).
-- **Anti-Drift GPS + ECU Speedometer (`010D` + `010C`):** rock-solid `0 km/h` and `P Паркинг` at red lights.
+- **Anti-Drift GPS + ECU Speedometer with Tunnel OBD Fallback (`010D`, v3.3):** rock-solid `0 km/h` at red lights and fast-idle warmup, plus seamless live ECU wheel-speed fallback (`◌ Тоннель • OBD`) when satellites drop inside tunnels.
 - **4-Stage Color Coolant Badge (`0105`):** 🔵 `< 50°C` cold • 🟢 `50–98°C` normal • 🟡 `99–106°C` elevated • 🔴 `≥ 107°C` overheat.
-- **Speed-Density Fuel Model with Enlarged `22sp` Typography (Works WITHOUT MAF!):** calibrated for **Honda Stream RN3 (K20A 2.0L i-VTEC, `VE = 0.78`)**, selectable `1.5–3.5L`, DFCO coasting cut-off, instant `L/h` / `L/100km`, and persistent average across restarts.
+- **Speed-Density Fuel Model with Enlarged `22sp` Typography (Works WITHOUT MAF!):** log-calibrated `VE(MAP, RPM) = 0.46..0.75` curve for **Honda Stream RN3 (K20A 2.0L i-VTEC)**, manual `±%` trim, multi-tank fill-to-full pump calibration, selectable `1.5–3.5L`, DFCO coasting cut-off (`RPM > 1200, MAP ≤ 22 kPa, Speed > 15 km/h`), instant `L/h` / `L/100km`, and persistent average across restarts.
 
 ### 3. Native Dark Map, Point B Routing, Safe City Cameras & CSV Black Box
 - **Pure Canvas Map (`NativeMapView`, EPSG:3395):** live Yandex Traffic, offline cache `/sdcard/KC97MapCache` (`.nomedia` protected), clean map with `KteAutoFloatBar` disabled.
 - **Point B Routing (`🏁 Маршрут`):** address search, Home/Work presets, offline Chuy & Issyk-Kul cities, map long-press, offline Boom Gorge highway fallback, and 1-tap Yandex Navigator handoff.
-- **Safe City Speed Cameras with 3 Bundled Neural Russian Voices (`📷 Камеры`, v3.2):** 100% offline studio neural voice packs bundled inside the APK (**👩 Alisa**, **👩 Svetlana**, **👨 Dmitry**) — announces *"Впереди камера на 60"* upon entering the **420 m** direction-aware cone and *"Снизьте скорость! Камера на 60!"* when exceeding the alert margin (default **`+9 km/h`**), with smooth music ducking.
+- **Safe City Speed Cameras with 3 Bundled Neural Russian Voices — Active Even in Background (`📷 Камеры`, v3.2–v3.3):** 100% offline studio neural voice packs bundled inside the APK (**👩 Alisa**, **👩 Svetlana**, **👨 Dmitry**) backed by `CockpitForegroundService` — announces *"Впереди камера на 60"* upon entering the **420 m** direction-aware cone and *"Снизьте скорость! Камера на 60!"* when exceeding the alert margin (default **`+9 km/h`**), even while Yandex Navigator or YouTube covers the launcher.
 - **Smart Adaptive `65°C` `MT6797` Thermal Governor (v3.2):** keeps all 10 cores active below `65°C` for fast cold app launches without ANR dialogs, automatically parking the 2 `Cortex-A72` furnace cores at `≥ 65°C` (`≤ 56°C` release).
 - **Managed Dashcam (`com.fvision.camera`):** launches on boot/ACC wake and auto-minimizes back to KC97 Cockpit after 4s.
 - **1 Hz CSV Trip Logger (`/sdcard/KC97Logs/`):** silent telemetry black box with 1-tap Share export.

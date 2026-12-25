@@ -34,6 +34,8 @@ public class ObdBridgeManager {
     private static final String PREFS = "kc97_obd_stats";
     private static final String KEY_TOTAL_KM = "total_km";
     private static final String KEY_TOTAL_LITERS = "total_liters";
+    private static final String KEY_CALIB_KM = "calib_km";
+    private static final String KEY_CALIB_LITERS = "calib_liters";
     private static final String KEY_ENGINE_VOL = "engine_vol_l";
 
     public static final String DEFAULT_OBD_MAC = "001DA50821EB";
@@ -79,6 +81,9 @@ public class ObdBridgeManager {
         public float ve = 0f;               // VE used for the last fuel sample
         public int fuelSys = -1;            // 0103 A: 1=OL cold, 2=CL, 4=OL driving, 8=OL fault, 16=CL fault
         public int fuelTrimPct = 0;         // manual calibration trim (%)
+        public long lastSpeedMs = 0L;       // elapsedRealtime of last valid 010D speed sample
+        public double calibKm = 0.0;        // distance since last reset or last pump calibration
+        public double calibLiters = 0.0;    // modeled fuel since last reset or last pump calibration
     }
 
     public interface ObdListener {
@@ -105,7 +110,10 @@ public class ObdBridgeManager {
     private final ObdData latest = new ObdData();
     private ServerSocket tcpServer;
     private LocalSocket activeSppSocket;
+    private LocalSocket activeBridgeSpp;
+    private Socket activeBridgeClient;
     private final Object sppLock = new Object();
+    private final Object sppConnectGate = new Object();
     private final Object statsLock = new Object();
 
     private long lastSampleMs = 0L;
@@ -139,6 +147,13 @@ public class ObdBridgeManager {
             latest.engineVolL = engineVolL;
             fuelTrimPct = clampTrim(prefs.getInt(KEY_FUEL_TRIM_PCT, 0));
             latest.fuelTrimPct = fuelTrimPct;
+            if (prefs.contains(KEY_CALIB_LITERS)) {
+                latest.calibKm = Double.longBitsToDouble(prefs.getLong(KEY_CALIB_KM, Double.doubleToRawLongBits(0.0)));
+                latest.calibLiters = Double.longBitsToDouble(prefs.getLong(KEY_CALIB_LITERS, Double.doubleToRawLongBits(0.0)));
+            } else {
+                latest.calibKm = latest.totalKm;
+                latest.calibLiters = latest.totalLiters;
+            }
             recomputeAvgLocked();
         }
     }
@@ -167,10 +182,22 @@ public class ObdBridgeManager {
         }
     }
 
+    public double getCalibLiters() {
+        synchronized (statsLock) {
+            return latest.calibLiters;
+        }
+    }
+
+    public double getCalibKm() {
+        synchronized (statsLock) {
+            return latest.calibKm;
+        }
+    }
+
     /**
      * Receives 1 Hz floating-point GNSS Doppler speed & step distance from MainActivity:
-     * 1) Bridges the first ~10-18s of warm-restart driving before ELM327 + ISO-9141 5-baud BUS INIT completes,
-     *    recovering the ~7 km/tank previously missed on immediate rollouts.
+     * 1) Bridges the first ~10-18s of warm-restart driving before ELM327 + ISO-9141 5-baud BUS INIT completes
+     *    (or while external Car Scanner holds the bridge), recovering ~7 km/tank on immediate rollouts.
      * 2) Supplies exact non-truncated speed when ECU is live (compensating PID 010D integer floor() ~6 km/tank).
      */
     public void onGpsSample(float exactSpeedKmh, float accuracyM, double deltaMeters) {
@@ -178,7 +205,7 @@ public class ObdBridgeManager {
         lastGpsAccM = accuracyM;
         lastGpsFixMs = SystemClock.elapsedRealtime();
 
-        if ((!latest.ecuReady || !latest.connected) && !sleeping
+        if ((!latest.ecuReady || !latest.connected || externalClientActive) && !sleeping
                 && exactSpeedKmh >= 6.0f && accuracyM < 20f
                 && deltaMeters >= 1.8 && deltaMeters <= 120.0) {
             double dKm = deltaMeters / 1000.0;
@@ -186,27 +213,31 @@ public class ObdBridgeManager {
             synchronized (statsLock) {
                 latest.totalKm += dKm;
                 latest.totalLiters += dLit;
+                latest.calibKm += dKm;
+                latest.calibLiters += dLit;
                 recomputeAvgLocked();
             }
         }
     }
 
     /**
-     * Fill-to-full calibration: user reset stats on a full tank, drove, then filled to full again and
-     * entered the pump liters. Scales the trim by actual/computed and corrects the stored liters.
-     * @return new trim % or Integer.MIN_VALUE if the computed fuel is too small to calibrate.
+     * Fill-to-full calibration using dedicated `calibLiters` (accumulated since last reset OR last calibration),
+     * so repeated tank calibrations work accurately even if the user didn't manually reset total statistics!
+     * @return new trim % or Integer.MIN_VALUE if the computed fuel since last calibration is too small.
      */
     public int calibrateFromPump(double actualLiters) {
         double computed;
         synchronized (statsLock) {
-            computed = latest.totalLiters;
+            computed = latest.calibLiters;
         }
         if (computed < 3.0 || actualLiters < 3.0) return Integer.MIN_VALUE;
         double curMul = 1.0 + fuelTrimPct / 100.0;
         double newMul = curMul * (actualLiters / computed);
         int newPct = clampTrim((int) Math.round((newMul - 1.0) * 100.0));
         synchronized (statsLock) {
-            latest.totalLiters = actualLiters;
+            latest.totalLiters = Math.max(0.0, latest.totalLiters + (actualLiters - computed));
+            latest.calibKm = 0.0;
+            latest.calibLiters = 0.0;
             recomputeAvgLocked();
         }
         persistStatsNow();
@@ -269,6 +300,8 @@ public class ObdBridgeManager {
         synchronized (statsLock) {
             latest.totalKm = 0.0;
             latest.totalLiters = 0.0;
+            latest.calibKm = 0.0;
+            latest.calibLiters = 0.0;
             latest.avgL100 = 0.0;
         }
         persistStatsNow();
@@ -276,14 +309,18 @@ public class ObdBridgeManager {
     }
 
     public void persistStatsNow() {
-        double km, lit;
+        double km, lit, cKm, cLit;
         synchronized (statsLock) {
             km = latest.totalKm;
             lit = latest.totalLiters;
+            cKm = latest.calibKm;
+            cLit = latest.calibLiters;
         }
         prefs.edit()
                 .putLong(KEY_TOTAL_KM, Double.doubleToRawLongBits(km))
                 .putLong(KEY_TOTAL_LITERS, Double.doubleToRawLongBits(lit))
+                .putLong(KEY_CALIB_KM, Double.doubleToRawLongBits(cKm))
+                .putLong(KEY_CALIB_LITERS, Double.doubleToRawLongBits(cLit))
                 .apply();
         lastPersistMs = SystemClock.elapsedRealtime();
     }
@@ -503,19 +540,21 @@ public class ObdBridgeManager {
      * - Sending EXACT 12 ASCII bytes of MAC triggers native RFCOMM SPP connect cleanly with zero HFP impact!
      */
     private LocalSocket openSppLink() throws Exception {
-        refreshObdMacFromBtConf();
-        String targetMac = obdMac;
-        LocalSocket sock = new LocalSocket();
-        sock.connect(new LocalSocketAddress("/dev/socket/goc_spp", LocalSocketAddress.Namespace.FILESYSTEM));
-        sock.setSoTimeout(1800);
-        OutputStream out = sock.getOutputStream();
-        // MUST be exact 12 ASCII bytes (no \r, no \n) so sdsdk968 sub_97c0 matches `cmp r1, #0xc`!
-        out.write(targetMac.getBytes(StandardCharsets.US_ASCII));
-        out.flush();
-        Log.i(TAG, "Sent exact 12-byte OBD SPP connect to /dev/socket/goc_spp: " + targetMac);
-        // Wait 4.5s so sdsdk968 completes RFCOMM SPP paging (`spp_handle > 0`) before first ELM327 AT command
-        Thread.sleep(4500);
-        return sock;
+        synchronized (sppConnectGate) {
+            refreshObdMacFromBtConf();
+            String targetMac = obdMac;
+            LocalSocket sock = new LocalSocket();
+            sock.connect(new LocalSocketAddress("/dev/socket/goc_spp", LocalSocketAddress.Namespace.FILESYSTEM));
+            sock.setSoTimeout(1800);
+            OutputStream out = sock.getOutputStream();
+            // MUST be exact 12 ASCII bytes (no \r, no \n) so sdsdk968 sub_97c0 matches `cmp r1, #0xc`!
+            out.write(targetMac.getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            Log.i(TAG, "Sent exact 12-byte OBD SPP connect to /dev/socket/goc_spp: " + targetMac);
+            // Wait 4.5s so sdsdk968 completes RFCOMM SPP paging (`spp_handle > 0`) before first ELM327 AT command
+            Thread.sleep(4500);
+            return sock;
+        }
     }
 
     private void closeActiveSpp() {
@@ -523,6 +562,14 @@ public class ObdBridgeManager {
             if (activeSppSocket != null) {
                 try { activeSppSocket.close(); } catch (Throwable ignored) {}
                 activeSppSocket = null;
+            }
+            if (activeBridgeSpp != null) {
+                try { activeBridgeSpp.close(); } catch (Throwable ignored) {}
+                activeBridgeSpp = null;
+            }
+            if (activeBridgeClient != null) {
+                try { activeBridgeClient.close(); } catch (Throwable ignored) {}
+                activeBridgeClient = null;
             }
         }
     }
@@ -544,7 +591,18 @@ public class ObdBridgeManager {
 
                 LocalSocket spp = null;
                 try {
+                    synchronized (sppLock) {
+                        activeBridgeClient = client;
+                    }
                     spp = openSppLink();
+                    synchronized (sppLock) {
+                        if (!running || sleeping) {
+                            spp.close();
+                            client.close();
+                            continue;
+                        }
+                        activeBridgeSpp = spp;
+                    }
                     spp.setSoTimeout(0);
                     client.setTcpNoDelay(true);
 
@@ -561,6 +619,10 @@ public class ObdBridgeManager {
                 } catch (Throwable e) {
                     Log.w(TAG, "Bridge session error: " + e.getMessage());
                 } finally {
+                    synchronized (sppLock) {
+                        activeBridgeSpp = null;
+                        activeBridgeClient = null;
+                    }
                     try { if (spp != null) spp.close(); } catch (Throwable ignored) {}
                     try { client.close(); } catch (Throwable ignored) {}
                     externalClientActive = false;
@@ -710,7 +772,10 @@ public class ObdBridgeManager {
                         if (dtSec < 0.05 || dtSec > 6.0) dtSec = 0.0;
 
                         if (rpm >= 0) latest.rpm = rpm;
-                        if (spdKmh >= 0) latest.ecuSpeedKmh = spdKmh;
+                        if (spdKmh >= 0) {
+                            latest.ecuSpeedKmh = spdKmh;
+                            latest.lastSpeedMs = nowMs;
+                        }
 
                         // Speed-Density Fuel Rate calculation (g/s -> L/h) with VE(MAP,RPM) curve for K20A RN3
                         double lph = 0.0;
@@ -753,6 +818,8 @@ public class ObdBridgeManager {
                             synchronized (statsLock) {
                                 latest.totalLiters += dLiters;
                                 latest.totalKm += dKm;
+                                latest.calibLiters += dLiters;
+                                latest.calibKm += dKm;
                                 recomputeAvgLocked();
                             }
                             if (nowMs - lastPersistMs >= 15_000L) {
@@ -767,17 +834,19 @@ public class ObdBridgeManager {
                 }
             } catch (Throwable e) {
                 Log.d(TAG, "OBD poll retry: " + e.getMessage());
+            } finally {
+                closeActiveSpp();
                 latest.connected = false;
                 latest.connecting = false;
                 latest.ecuReady = false;
                 latest.rpm = 0;
+                latest.ecuSpeedKmh = 0;
+                latest.lastSpeedMs = 0L;
                 latest.instantLph = 0f;
                 latest.instantL100 = 0f;
                 lastSampleMs = 0L;
                 persistStatsNow();
                 notifyListener();
-            } finally {
-                closeActiveSpp();
             }
             sleepQuiet(10_000);
         }
@@ -930,6 +999,9 @@ public class ObdBridgeManager {
             snap.ve = latest.ve;
             snap.fuelSys = latest.fuelSys;
             snap.fuelTrimPct = latest.fuelTrimPct;
+            snap.lastSpeedMs = latest.lastSpeedMs;
+            snap.calibKm = latest.calibKm;
+            snap.calibLiters = latest.calibLiters;
         }
         mainHandler.post(() -> l.onObdUpdated(snap));
     }

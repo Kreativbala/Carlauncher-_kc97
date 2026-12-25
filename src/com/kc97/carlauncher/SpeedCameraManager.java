@@ -194,17 +194,26 @@ public class SpeedCameraManager {
     }
 
     public void reloadCameras() {
-        List<SpeedCamera> loaded = new ArrayList<>();
-        // 1. Load main database (prefer updated SD file, fallback to bundled APK asset)
+        List<SpeedCamera> sdList = new ArrayList<>();
         if (mainDbFile.exists() && mainDbFile.length() > 40) {
-            parseFileInto(mainDbFile, loaded, 0);
-        } else {
+            parseFileInto(mainDbFile, sdList, 0);
+        }
+        List<SpeedCamera> assetList = new ArrayList<>();
+        if (ctx != null) {
             try (InputStream is = ctx.getAssets().open("speedcam_kg.txt")) {
-                parseStreamInto(is, loaded, 0);
+                parseStreamInto(is, assetList, 0);
             } catch (Throwable e) {
                 Log.w(TAG, "Asset speedcam_kg.txt missing: " + e.getMessage());
             }
         }
+        boolean hasGitHubSync = prefs != null && prefs.getBoolean("github_synced_v33", false);
+        List<SpeedCamera> loaded = new ArrayList<>();
+        if (!sdList.isEmpty() && (hasGitHubSync || sdList.size() >= assetList.size())) {
+            loaded.addAll(sdList);
+        } else {
+            loaded.addAll(assetList);
+        }
+
         // 2. Merge optional custom SpeedCamOnLine export (/sdcard/KC97MapCache/speedcam_custom.txt)
         if (customDbFile.exists() && customDbFile.length() > 20) {
             parseFileInto(customDbFile, loaded, 100000);
@@ -266,7 +275,12 @@ public class SpeedCameraManager {
                 } else {
                     dir = ((dir % 360) + 360) % 360;
                 }
-                if (speed <= 0 || speed > 150) speed = 60;
+                if (speed == 0 && (type == 2 || type == 3)) {
+                    // Intersection / red-light / stop-line camera without explicit posted speed limit
+                    speed = 0;
+                } else if (speed <= 0 || speed > 150) {
+                    speed = 60;
+                }
                 out.add(new SpeedCamera(id, lat, lon, type, speed, dirType, dir));
                 seq++;
             } catch (Throwable ignored) {}
@@ -309,13 +323,31 @@ public class SpeedCameraManager {
                 }
                 is.close();
                 String content = sb.toString();
-                if (!content.contains(",") || content.length() < 40) {
-                    throw new Exception("Пустой или повреждённый файл камер");
+                byte[] rawBytes = content.getBytes(StandardCharsets.UTF_8);
+                List<SpeedCamera> parsedCheck = new ArrayList<>();
+                parseStreamInto(new java.io.ByteArrayInputStream(rawBytes), parsedCheck, 0);
+                int minAcceptable = Math.max(100, cameras.size() / 2);
+                if (parsedCheck.size() < minAcceptable) {
+                    throw new Exception("В ответе всего " + parsedCheck.size() + " камер (текущая база сохранена)");
                 }
                 if (!cacheDir.exists()) cacheDir.mkdirs();
-                try (FileOutputStream fos = new FileOutputStream(mainDbFile)) {
-                    fos.write(content.getBytes(StandardCharsets.UTF_8));
+                File tmpFile = new File(cacheDir, "speedcam_kg.txt.tmp");
+                try (FileOutputStream fos = new FileOutputStream(tmpFile)) {
+                    fos.write(rawBytes);
+                    fos.getFD().sync();
                 }
+                if (mainDbFile.exists() && !tmpFile.renameTo(mainDbFile)) {
+                    mainDbFile.delete();
+                    if (!tmpFile.renameTo(mainDbFile)) {
+                        try (FileOutputStream fos2 = new FileOutputStream(mainDbFile)) {
+                            fos2.write(rawBytes);
+                        }
+                        tmpFile.delete();
+                    }
+                } else if (!mainDbFile.exists()) {
+                    tmpFile.renameTo(mainDbFile);
+                }
+                if (prefs != null) prefs.edit().putBoolean("github_synced_v33", true).apply();
                 reloadCameras();
                 int count = cameras.size();
                 mainHandler.post(() -> cb.onComplete(true, "База обновлена (" + count + " камер)", count));
@@ -365,7 +397,7 @@ public class SpeedCameraManager {
 
         if (bestCam == null) return null;
 
-        boolean overspeed = speedKmh >= (bestCam.speedLimit + overspeedMargin);
+        boolean overspeed = bestCam.speedLimit > 0 && speedKmh >= (bestCam.speedLimit + overspeedMargin);
         if (audioEnabled) {
             long now = SystemClock.elapsedRealtime();
             if (overspeed) {
@@ -428,8 +460,8 @@ public class SpeedCameraManager {
                         boolean played = playBundledVoiceClip(speedLimit, overspeed);
                         if (!played && ttsReady && tts != null) {
                             String phrase = overspeed
-                                    ? ("Снизьте скорость! Камера на " + speedLimit)
-                                    : ("Впереди камера на " + speedLimit);
+                                    ? (speedLimit > 0 ? ("Снизьте скорость! Камера на " + speedLimit) : "Снизьте скорость! Впереди камера")
+                                    : (speedLimit > 0 ? ("Впереди камера на " + speedLimit) : "Впереди камера контроля");
                             tts.speak(phrase, TextToSpeech.QUEUE_FLUSH, null, "cam_" + speedLimit);
                             Thread.sleep(2300);
                         }
@@ -454,8 +486,8 @@ public class SpeedCameraManager {
         if (ctx == null) return false;
         String pack = getVoicePack();
         String prefix = overspeed ? "over_" : "ahead_";
-        String specific = "voice_ru/" + pack + "/" + prefix + speedLimit + ".mp3";
         String generic = "voice_ru/" + pack + "/" + prefix + "gen.mp3";
+        String specific = speedLimit > 0 ? ("voice_ru/" + pack + "/" + prefix + speedLimit + ".mp3") : generic;
 
         AssetFileDescriptor afd = null;
         try {

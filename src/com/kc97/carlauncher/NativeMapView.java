@@ -106,9 +106,12 @@ public class NativeMapView extends View {
 
     private final File diskCacheDir;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService diskExecutor = Executors.newFixedThreadPool(2);
     private final ExecutorService executor = Executors.newFixedThreadPool(4);
     private final Set<String> inFlight = Collections.synchronizedSet(new HashSet<>());
     private final Set<String> emptyTrafficTiles = Collections.synchronizedSet(new HashSet<>());
+    private final java.util.Map<String, Long> tileRetryAfterMs = Collections.synchronizedMap(new java.util.HashMap<>());
+    private final java.util.Map<String, Integer> tileFailCount = Collections.synchronizedMap(new java.util.HashMap<>());
 
     private final LruCache<String, Bitmap> tileCache = new LruCache<String, Bitmap>(16 * 1024) {
         @Override
@@ -213,6 +216,19 @@ public class NativeMapView extends View {
     public double getCarLat() { return carLat; }
     public double getCarLon() { return carLon; }
     public float getCarBearing() { return carBearing; }
+    public boolean hasFix() { return hasGps; }
+
+    /** Centers the map on a coarse/cached position before real GPS lock without marking hasGps=true. */
+    public void setInitialPreviewCenter(double lat, double lon) {
+        if (hasGps) return;
+        carLat = lat;
+        carLon = lon;
+        if (followCar) {
+            centerLat = lat;
+            centerLon = lon;
+        }
+        invalidate();
+    }
 
     public void setOnMapLongPressListener(OnMapLongPressListener l) {
         this.longPressListener = l;
@@ -237,9 +253,13 @@ public class NativeMapView extends View {
     }
 
     public void updateGps(double lat, double lon, float bearing, int speedKmh) {
+        updateGps(lat, lon, true, bearing, speedKmh);
+    }
+
+    public void updateGps(double lat, double lon, boolean hasBearing, float bearing, int speedKmh) {
         carLat = lat;
         carLon = lon;
-        if (speedKmh > 3) carBearing = bearing;
+        if (hasBearing && speedKmh >= 3) carBearing = bearing;
         hasGps = true;
         if (followCar) {
             centerLat = carLat;
@@ -287,6 +307,7 @@ public class NativeMapView extends View {
     public void shutdown() {
         mainHandler.removeCallbacks(trafficRefreshTask);
         mainHandler.removeCallbacks(autoRecenterTask);
+        diskExecutor.shutdownNow();
         executor.shutdownNow();
         tileCache.evictAll();
     }
@@ -330,7 +351,7 @@ public class NativeMapView extends View {
             case MotionEvent.ACTION_CANCEL:
                 dragging = false;
                 mainHandler.removeCallbacks(longPressTask);
-                if (movedSinceDown) {
+                if (movedSinceDown || !followCar) {
                     mainHandler.postDelayed(autoRecenterTask, 15_000L);
                 }
                 return true;
@@ -449,7 +470,7 @@ public class NativeMapView extends View {
                 if (cx < -24 || cx > w + 24 || cy < -24 || cy > h + 24) continue;
                 canvas.drawCircle(cx, cy, 15f, camBgPaint);
                 canvas.drawCircle(cx, cy, 15f, camRingPaint);
-                canvas.drawText(String.valueOf(c.speedLimit), cx, cy + 5.5f, camTextPaint);
+                canvas.drawText(c.speedLimit > 0 ? String.valueOf(c.speedLimit) : "!", cx, cy + 5.5f, camTextPaint);
             }
         }
 
@@ -500,22 +521,35 @@ public class NativeMapView extends View {
     }
 
     private void loadBaseTileAsync(final String key, final int z, final int x, final int y) {
-        if (paused || !inFlight.add(key)) return;
-        executor.execute(() -> {
-            HttpURLConnection conn = null;
-            try {
-                // 1. Check persistent offline disk cache first (instant, works with zero 4G!)
-                File diskFile = getDiskTileFile(z, x, y);
-                if (diskFile.exists() && diskFile.length() > 100) {
+        if (paused) return;
+        Long retryAt = tileRetryAfterMs.get(key);
+        long now = android.os.SystemClock.elapsedRealtime();
+        File diskFile = getDiskTileFile(z, x, y);
+        boolean onDisk = diskFile.exists() && diskFile.length() > 100;
+        if (!onDisk && retryAt != null && now < retryAt) return;
+        if (!inFlight.add(key)) return;
+
+        if (onDisk) {
+            diskExecutor.execute(() -> {
+                try {
                     Bitmap bmp = BitmapFactory.decodeFile(diskFile.getAbsolutePath());
                     if (bmp != null) {
                         tileCache.put(key, bmp);
                         mainHandler.post(this::invalidate);
                         return;
                     }
+                } catch (Throwable ignored) {
+                } finally {
+                    inFlight.remove(key);
                 }
+            });
+            return;
+        }
 
-                // 2. Fetch from Yandex and save to offline disk cache
+        executor.execute(() -> {
+            HttpURLConnection conn = null;
+            boolean ok = false;
+            try {
                 String urlStr = String.format(Locale.US,
                         "https://core-renderer-tiles.maps.yandex.net/tiles?l=map&x=%d&y=%d&z=%d&scale=1&lang=ru_RU",
                         x, y, z);
@@ -528,9 +562,11 @@ public class NativeMapView extends View {
                     byte[] bytes = readAllBytes(conn.getInputStream());
                     Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
                     if (bmp != null) {
+                        ok = true;
+                        tileFailCount.remove(key);
+                        tileRetryAfterMs.remove(key);
                         tileCache.put(key, bmp);
                         mainHandler.post(this::invalidate);
-                        // Persist to disk for offline driving!
                         try {
                             File parent = diskFile.getParentFile();
                             if (parent != null && !parent.exists()) parent.mkdirs();
@@ -541,9 +577,14 @@ public class NativeMapView extends View {
                     }
                 }
             } catch (Throwable ignored) {
-                // Offline fallback: try loading parent tile from disk cache into RAM so drawParentFallback succeeds
-                tryLoadParentFromDisk(z, x, y);
             } finally {
+                if (!ok) {
+                    int fails = tileFailCount.containsKey(key) ? (tileFailCount.get(key) + 1) : 1;
+                    tileFailCount.put(key, fails);
+                    long backoffMs = Math.min(60_000L, 5_000L * (1L << Math.min(4, fails - 1)));
+                    tileRetryAfterMs.put(key, android.os.SystemClock.elapsedRealtime() + backoffMs);
+                    tryLoadParentFromDisk(z, x, y);
+                }
                 if (conn != null) conn.disconnect();
                 inFlight.remove(key);
             }

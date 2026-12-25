@@ -12,7 +12,9 @@ build/
 offline_tiles/
 *.tar
 
-# OS / IDE clutter
+# OS / IDE / Python clutter
+__pycache__/
+*.pyc
 .DS_Store
 Thumbs.db
 .idea/

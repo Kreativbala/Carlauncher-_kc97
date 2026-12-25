@@ -91,6 +91,8 @@ public class CarMediaListenerService extends NotificationListenerService {
     private static volatile long optimisticLikedUntilMs = 0L;
     private static MediaBrowser activeColdBrowser = null;
     private static volatile boolean coldStartInProgress = false;
+    private static Runnable pendingPlayFallbackTask = null;
+    private static Runnable pendingPlayFallbackInnerTask = null;
 
     // Fallback broadcast/notification/dumpsys cache + rolling track history per player
     private static final Map<String, TrackInfo> fallbackCache = new HashMap<>();
@@ -582,9 +584,21 @@ public class CarMediaListenerService extends NotificationListenerService {
         return null;
     }
 
+    private static void cancelPendingPlayFallbacks() {
+        if (pendingPlayFallbackTask != null) {
+            mainHandler.removeCallbacks(pendingPlayFallbackTask);
+            pendingPlayFallbackTask = null;
+        }
+        if (pendingPlayFallbackInnerTask != null) {
+            mainHandler.removeCallbacks(pendingPlayFallbackInnerTask);
+            pendingPlayFallbackInnerTask = null;
+        }
+    }
+
     public static void togglePlayPause(Context ctx, String targetPkg) {
         if (ctx == null || targetPkg == null) return;
         final Context appCtx = ctx.getApplicationContext();
+        cancelPendingPlayFallbacks();
         CarMediaListenerService svc = instance;
         MediaController ctrl = svc != null ? svc.findController(targetPkg) : null;
         if (ctrl != null) {
@@ -596,7 +610,8 @@ public class CarMediaListenerService extends NotificationListenerService {
             }
             ctrl.getTransportControls().play();
             // If session was cold/empty (no loaded track yet), trigger playFromSearch("Моя волна" / last mix) + fallback
-            mainHandler.postDelayed(() -> {
+            pendingPlayFallbackTask = () -> {
+                pendingPlayFallbackTask = null;
                 if (isTargetActivelyPlaying(appCtx, targetPkg)) return;
                 MediaController c2 = instance != null ? instance.findController(targetPkg) : null;
                 if (c2 != null) {
@@ -605,12 +620,15 @@ public class CarMediaListenerService extends NotificationListenerService {
                         c2.getTransportControls().play();
                     } catch (Throwable ignored) {}
                 }
-                mainHandler.postDelayed(() -> {
+                pendingPlayFallbackInnerTask = () -> {
+                    pendingPlayFallbackInnerTask = null;
                     if (!isTargetActivelyPlaying(appCtx, targetPkg)) {
                         launchAutoPlayAndReturnHome(appCtx, targetPkg);
                     }
-                }, 1800L);
-            }, 1300L);
+                };
+                mainHandler.postDelayed(pendingPlayFallbackInnerTask, 1800L);
+            };
+            mainHandler.postDelayed(pendingPlayFallbackTask, 1300L);
             return;
         }
 
@@ -724,6 +742,7 @@ public class CarMediaListenerService extends NotificationListenerService {
      */
     public static void pauseAllActiveOnSleep(Context ctx) {
         if (ctx == null) return;
+        cancelPendingPlayFallbacks();
         Context appCtx = ctx.getApplicationContext();
         CarMediaListenerService svc = instance;
         if (svc != null) {

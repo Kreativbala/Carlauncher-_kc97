@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory=$true)]
     [string]$DeviceIp,
     [int]$Port = 5555,
-    [switch]$PushOfflineMaps
+    [switch]$PushOfflineMaps,
+    [switch]$DisableWifiAdb
 )
 $ErrorActionPreference = "Stop"
 
@@ -31,8 +32,14 @@ $target = "${DeviceIp}:${Port}"
 & $adb -s $target shell "pm grant com.kc97.carlauncher android.permission.WRITE_EXTERNAL_STORAGE"
 & $adb -s $target shell "pm grant com.kc97.carlauncher android.permission.WRITE_SECURE_SETTINGS"
 & $adb -s $target shell "su 0 sh -c 'mkdir -p /kuser/app/KC97CarLauncher && cp /sdcard/KC97CarLauncher.apk /kuser/app/KC97CarLauncher/KC97CarLauncher.apk && chown -R root:root /kuser/app/KC97CarLauncher && chmod 0755 /kuser/app/KC97CarLauncher && chmod 0644 /kuser/app/KC97CarLauncher/KC97CarLauncher.apk && rm -f /sdcard/KC97CarLauncher.apk'"
-& $adb -s $target shell 'su 0 sh -c "for p in com.kc97.carlauncher ru.yandex.music com.spotify.music; do grep -q $p /ksys/etc/accwhitelist.conf || echo $p >> /ksys/etc/accwhitelist.conf; grep -q $p /ksys/etc/recentlist.conf || echo $p >> /ksys/etc/recentlist.conf; done"'
-& $adb -s $target shell "su 0 setprop persist.adb.tcp.port 5555"
+# Clean any legacy blank lines and register exact package names without nested $p shell expansion
+& $adb -s $target shell "su 0 sh -c 'sed -i /^[[:space:]]*$/d /ksys/etc/accwhitelist.conf /ksys/etc/recentlist.conf 2>/dev/null || true'"
+foreach ($pkg in @("com.kc97.carlauncher", "ru.yandex.music", "com.spotify.music")) {
+    & $adb -s $target shell "su 0 sh -c 'grep -qxF $pkg /ksys/etc/accwhitelist.conf 2>/dev/null || echo $pkg >> /ksys/etc/accwhitelist.conf; grep -qxF $pkg /ksys/etc/recentlist.conf 2>/dev/null || echo $pkg >> /ksys/etc/recentlist.conf'"
+}
+if (-not $DisableWifiAdb) {
+    & $adb -s $target shell "su 0 setprop persist.adb.tcp.port 5555"
+}
 & $adb -s $target shell "su 0 sh -c 'settings put system FloatBar 0; settings put secure anr_show_background 0; pm disable-user --user 0 com.kte.floatbar >/dev/null 2>&1'"
 & $adb -s $target shell "su 1000 sh -c 'CLASSPATH=/kuser/app/KC97CarLauncher/KC97CarLauncher.apk app_process /system/bin com.kc97.carlauncher.MainActivity --pin-static-wifi'"
 & $adb -s $target shell "su 0 sh -c 'pm disable com.kc97.carlauncher/com.kc97.carlauncher.CarMediaListenerService >/dev/null 2>&1; pm enable com.kc97.carlauncher/com.kc97.carlauncher.CarMediaListenerService >/dev/null 2>&1'"
@@ -51,4 +58,4 @@ if ($PushOfflineMaps) {
 }
 
 & $adb -s $target shell "am start -n com.kc97.carlauncher/.MainActivity"
-Write-Host "Installed & launched KC97 Cockpit v3.2 on $target!"
+Write-Host "Installed & launched KC97 Cockpit v3.3 on $target!"

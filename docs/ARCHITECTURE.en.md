@@ -1,6 +1,6 @@
 **🇬🇧 English** | **[🇷🇺 Русский](ARCHITECTURE.md)**
 
-# Technical Architecture — KC97 Cockpit Launcher (v3.0)
+# Technical Architecture — KC97 Cockpit Launcher (v3.3)
 
 ## 1. Target Platform & Design Philosophy
 
@@ -8,7 +8,7 @@ Designed specifically for aftermarket KTE Android head units (tested on **KTE KC
 
 Core design principle — **zero external dependencies and zero WebViews**:
 - Entire UI is constructed programmatically using native Android `View` and `Canvas` APIs.
-- Avoiding AndroidX, Gradle bloat, and Chromium WebViews keeps the signed APK around **~100 KB**, idle CPU near **0%**, and active RAM footprint around **~45–55 MB**.
+- Avoiding AndroidX, Gradle bloat, and Chromium WebViews keeps pure bytecode around **~120 KB** (**~1.5 MB** total signed APK including 66 uncompressed offline studio Russian voice MP3 clips across 3 voice packs), idle CPU near **0%**, and active RAM footprint around **~45–55 MB**.
 - A persistent base copy is installed under `/kuser/app/KC97CarLauncher/KC97CarLauncher.apk` (leaving `dm-verity` `/system` untouched) so `PackageManager` grants `FLAG_SYSTEM` on boot, while `/ksys/etc/accwhitelist.conf` and `/ksys/etc/recentlist.conf` protect the process across `ACC OFF` sleep cycles.
 
 ---
@@ -17,12 +17,13 @@ Core design principle — **zero external dependencies and zero WebViews**:
 
 | Class | Responsibility |
 |---|---|
-| `MainActivity` | RHD/LHD responsive dashboard layout (default RHD for Honda Stream RN3: 67% map on left with center-edge controls + 33% telemetry on right beside the wheel; bottom 51% dock + 49% 2-row media deck), GPIO & sensor polling, GPS+OBD speed fusion, auto-night brightness, managed DVR autostart/minimize, and `UID 1000` static home Wi-Fi IP helper. |
-| `NativeMapView` | Multi-threaded raster tile renderer for Yandex Maps (EPSG:3395) + live traffic (`jgo`), route polylines, speed camera markers, offline parent-tile fallback, and `ColorMatrix` night dimming. |
+| `MainActivity` | RHD/LHD responsive dashboard layout (default RHD for Honda Stream RN3: 67% map on left with center-edge controls + 33% telemetry on right beside the wheel; bottom 51% dock + 49% 2-row media deck), persistent background GPS & `MT6797` adaptive thermal control (`65°C / 56°C`), GPS+OBD tunnel speed watchdog, auto-night brightness, managed DVR autostart/minimize, and `UID 1000` static home Wi-Fi IP helper (`192.168.0.x` guarded). |
+| `CockpitForegroundService` | Ultra-lightweight `IMPORTANCE_LOW` Foreground Service active while `ACC` is ON (stopping on `ACTION_SCREEN_OFF`): keeps Android 8.0 1 Hz GPS, SpeedCam voice alerts, odometer fusion, and CPU thermal protection exempt from background throttling while Navigator or YouTube is fullscreen. |
+| `NativeMapView` | Multi-threaded raster tile renderer for Yandex Maps (EPSG:3395) with dedicated disk vs. network thread pools + retry backoff, live traffic (`jgo`), route polylines, speed camera markers, offline parent-tile fallback, and `ColorMatrix` night dimming. |
 | `ObdBridgeManager` | Process-wide single-instance (`INSTANCE_LOCK`) ELM327 v1.5 poller over `/dev/socket/goc_spp` (exact 12-byte MAC frame) + `/data/goc/bt_conf.ini` auto-discovery + `127.0.0.1:35000` TCP bridge + Speed-Density fuel computer + clean `ACTION_SCREEN_OFF` sleep close. |
 | `CarMediaListenerService` | `NotificationListenerService` + `MediaSessionManager` + background `MediaBrowser` cold-start `▶ Play` wakeup + `WRITE_SECURE_SETTINGS` self-heal + `su 0 dumpsys media_session` fallback: metadata, cover art, live `getQueue()` playlist, `skipToQueueItem()`, and native Like `♥` (`PlaybackState.CustomAction` / `Rating`) for Yandex Music & Spotify. |
 | `MediaIconButton` | Custom vector Canvas renderer for oversized `PREV`, `PLAY`, `PAUSE`, `NEXT`, `MINUS`, `PLUS`, `HEART_OUTLINE`, and `HEART_FILLED` buttons. |
-| `SpeedCameraManager` | Direction-aware 420 m speed camera warner (`+9 km/h` default margin, Russian TTS + chime with `AudioFocus`), 1-tap GitHub Raw sync (`cameras/speedcam_kg.txt`), and separate `user_cameras.txt`. |
+| `SpeedCameraManager` | Direction-aware 420 m speed camera warner (`+9 km/h` default margin, 3 bundled offline studio Russian voice packs `Alisa / Svetlana / Dmitry` + TTS fallback + chime with `AudioFocus`), validated atomic GitHub Raw sync (`cameras/speedcam_kg.txt`), and separate `user_cameras.txt`. |
 | `RouteManager` | Nominatim geocoder, Home/Work favorites, persistent OSRM routing, and offline Chuy–Boom–Issyk-Kul corridor router. |
 | `OfflineMapUpdater` | On-device Wi-Fi downloader for missing regional & `z=14` Boom Gorge offline tiles. |
 | `TripLogger` | Silent 1 Hz CSV telemetry black box (`/sdcard/KC97Logs/*.csv`, 30-day retention) with 1-tap Share export. |
@@ -61,9 +62,9 @@ $$\text{MAF}_{\text{est}}\text{ (g/s)} = \frac{\text{RPM} \cdot \text{MAP}_{\tex
 $$\text{Fuel Rate (L/h)} = \text{MAF}_{\text{est}} \cdot \frac{3600}{14.7 \cdot 745} \approx \text{MAF}_{\text{est}} \cdot 0.3287$$
 
 - Constant `0.02904` derives directly from the 4-stroke ideal gas law: $\frac{1000 \cdot 28.97}{8.3145 \cdot 120000} \approx 0.029036$.
-- Default volumetric efficiency: `DEFAULT_VE = 0.78` (calibrated for naturally aspirated Honda K20A 2.0L).
-- **DFCO (Deceleration Fuel Cut-Off):** when `RPM > 1500`, `MAP ≤ 20 kPa`, and `Speed > 20 km/h`, instant fuel rate clamps to `0.0 L/h`.
-- **Persistence:** `total_km` and `total_liters` are flushed to `SharedPreferences` (`kc97_obd_stats`) every 15 seconds, on ECU disconnect, and in `onPause()` / `onDestroy()`.
+- **Log-Calibrated `VE(MAP, RPM)` Curve (fitted across 72 real CSV trip logs on Honda K20A RN3):** piecewise-linear manifold-pressure curve (`0.460` at `≤ 20 kPa` → `0.505` at `30 kPa` → `0.575` at `45 kPa` → `0.650` at `55 kPa` → `0.785` at `75 kPa` → `0.845` at `≥ 95 kPa`) scaled by RPM modifier (`0.970..1.030` across `600..7000 RPM`), `0103` cold open-loop enrichment, and user `±30%` trim / multi-tank `calib_km` & `calib_liters` pump calibration.
+- **DFCO (Deceleration Fuel Cut-Off):** when `RPM > 1200`, `MAP ≤ 22 kPa`, and `Speed > 15 km/h` (or `fuelSys == 4`), instant fuel rate clamps to `0.0 L/h`.
+- **Persistence:** `total_km`, `total_liters`, `calib_km`, and `calib_liters` are flushed to `SharedPreferences` (`kc97_obd_stats`) every 15 seconds, on ECU disconnect, on `ACC OFF` sleep, and in `onPause()` / `onDestroy()`.
 
 ---
 

@@ -55,6 +55,8 @@ public class RouteManager {
         public double destLon;
         public double totalKm;
         public int etaMinutes;
+        public double baseKm;
+        public double baseMinutes;
         public boolean offlineFallback;
         public List<double[]> points = Collections.emptyList(); // [lat, lon]
     }
@@ -140,13 +142,15 @@ public class RouteManager {
         try { if (routeFile.exists()) routeFile.delete(); } catch (Throwable ignored) {}
     }
 
+    private long lastAutoRerouteMs = 0L;
+
     /**
-     * Recomputes remaining distance & ETA along the active route as the car moves (100% offline!).
+     * Recomputes remaining distance & proportional ETA along the active route as the car moves,
+     * and automatically triggers a background reroute if the car deviates > 260m off-course.
      */
     public void updateProgress(double carLat, double carLon) {
         ActiveRoute r = activeRoute;
         if (r == null || r.points.isEmpty()) return;
-        // Find nearest point on polyline
         int bestIdx = 0;
         double bestDist = Double.MAX_VALUE;
         for (int i = 0; i < r.points.size(); i++) {
@@ -164,10 +168,18 @@ public class RouteManager {
             remM += SpeedCameraManager.haversineMeters(a[0], a[1], b[0], b[1]);
         }
         r.totalKm = remM / 1000.0;
-        r.etaMinutes = Math.max(1, (int) Math.round((r.totalKm / 55.0) * 60.0));
+        double avgKmh = (r.baseKm > 0.2 && r.baseMinutes > 0.2)
+                ? Math.max(18.0, Math.min(110.0, (r.baseKm / r.baseMinutes) * 60.0))
+                : 50.0;
+        r.etaMinutes = Math.max(1, (int) Math.round((r.totalKm / avgKmh) * 60.0));
         if (remM < 80.0) {
-            // Arrived at destination!
             clearRoute();
+            return;
+        }
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (bestDist > 260.0 && (now - lastAutoRerouteMs) > 35_000L) {
+            lastAutoRerouteMs = now;
+            buildRouteAsync(carLat, carLon, r.destLat, r.destLon, r.destName, (nr, msg) -> {});
         }
     }
 
@@ -272,6 +284,8 @@ public class RouteManager {
             ar.destLon = toLon;
             ar.totalKm = distM / 1000.0;
             ar.etaMinutes = Math.max(1, (int) Math.round(durS / 60.0));
+            ar.baseKm = ar.totalKm;
+            ar.baseMinutes = Math.max(0.5, durS / 60.0);
             ar.offlineFallback = false;
             ar.points = pts;
             return ar;
@@ -314,6 +328,8 @@ public class RouteManager {
         ar.destLon = toLon;
         ar.totalKm = (distM * 1.12) / 1000.0; // road-winding estimate
         ar.etaMinutes = Math.max(1, (int) Math.round((ar.totalKm / 60.0) * 60.0));
+        ar.baseKm = ar.totalKm;
+        ar.baseMinutes = ar.etaMinutes;
         ar.offlineFallback = true;
         ar.points = pts;
         return ar;
