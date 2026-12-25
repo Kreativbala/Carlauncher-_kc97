@@ -50,21 +50,27 @@ Many aftermarket Chinese Android head units (e.g., **KC97 / X20G_CJ01_KTE / Heli
 - **Interactive Playlist Queue (`☰ Плейлист (N)`):** browse the active Yandex Music / Spotify queue and jump to any song in 1 tap (`skipToQueueItem()`), with `"Далее: …"` next-track preview and persistent last-played track across restarts.
 - **Permanent Media Access:** `/kuser/app/KC97CarLauncher/` (`FLAG_SYSTEM`) + automatic `WRITE_SECURE_SETTINGS` self-heal + passive broadcasts + `su 0 dumpsys media_session` fallback.
 
-### 2. Zero-Touch OBD-II Auto-Connect & Speed-Density Fuel Computer (v1.5 – v2.9)
+### 2. Zero-Touch OBD-II Auto-Connect & Speed-Density Fuel Computer (v1.5 – v3.3)
 - **100% Automatic Cold-Boot & Wake OBD-II Connect (`sdsdk968` 12-Byte Fix):**
   - Disassembly of `/ksys/bin/sdsdk968` (`sub_97c0` @ `0x0097e8`: `cmp r1, #0xc`) revealed `/dev/socket/goc_spp` only calls `bt_spp_connect()` when the initial write is **strictly 12 ASCII bytes without `\r\n`**.
-  - Enforces a process-wide single `ObdBridgeManager` instance (immune to MediaTek 4G SIM `mcc|mnc` config recreations) and cleanly closes SPP on `ACTION_SCREEN_OFF` (`ACC` sleep).
-- **Anti-Drift GPS + ECU Speedometer with Tunnel OBD Fallback (`010D`, v3.3):** rock-solid `0 km/h` at red lights and fast-idle warmup, plus seamless live ECU wheel-speed fallback (`◌ Тоннель • OBD`) when satellites drop inside tunnels.
+  - Enforces a process-wide single `ObdBridgeManager` instance + `sppConnectGate` mutex + guaranteed `finally` state reset and clean `ACTION_SCREEN_OFF` teardown of both poller and Car Scanner TCP bridge (`127.0.0.1:35000`) sockets.
+- **Anti-Drift Pure-GNSS + ECU Speedometer with Tunnel OBD Fallback (`010D`, v3.3):**
+  - Rock-solid `0 km/h` at red lights and `1400 RPM` fast-idle warmup whenever `010D == 0`.
+  - Automatically switches to live ECU wheel speed (**`◌ Тоннель • OBD`**) and clears stale camera banners when satellites drop (`> 3.5s`) inside tunnels, clearing frozen readings to `—` if all speed sources drop.
+  - Uses pure `GPS_PROVIDER` fixes (eliminating coarse `NETWORK_PROVIDER` cell-tower jumps and routing stale `getLastKnownLocation` strictly to initial viewport preview), while guarding Home/Work/Camera saving until `hasFix()`.
 - **4-Stage Color Coolant Badge (`0105`):** 🔵 `< 50°C` cold • 🟢 `50–98°C` normal • 🟡 `99–106°C` elevated • 🔴 `≥ 107°C` overheat.
-- **Speed-Density Fuel Model with Enlarged `22sp` Typography (Works WITHOUT MAF!):** log-calibrated `VE(MAP, RPM) = 0.46..0.75` curve for **Honda Stream RN3 (K20A 2.0L i-VTEC)**, manual `±%` trim, multi-tank fill-to-full pump calibration, selectable `1.5–3.5L`, DFCO coasting cut-off (`RPM > 1200, MAP ≤ 22 kPa, Speed > 15 km/h`), instant `L/h` / `L/100km`, and persistent average across restarts.
+- **Speed-Density Fuel Model with Enlarged `22sp` Typography (Works WITHOUT MAF!):** log-calibrated `VE(MAP, RPM) = 0.460..0.845` curve for **Honda Stream RN3 (K20A 2.0L i-VTEC)**, manual `±%` trim, **multi-tank fill-to-full pump calibration** (dedicated `calibKm` / `calibLiters` window preserving lifetime odometer), pre-ECU GPS rollout + `010D` truncation compensation, selectable `1.5–3.5L`, DFCO coasting cut-off (`RPM > 1200, MAP ≤ 22 kPa, Speed > 15 km/h`), and a 1-tap **`🔑 Wi-Fi ADB (5555)`** switch in `● OBD`.
 
-### 3. Native Dark Map, Point B Routing, Safe City Cameras & CSV Black Box
-- **Pure Canvas Map (`NativeMapView`, EPSG:3395):** live Yandex Traffic, offline cache `/sdcard/KC97MapCache` (`.nomedia` protected), clean map with `KteAutoFloatBar` disabled.
-- **Point B Routing (`🏁 Маршрут`):** address search, Home/Work presets, offline Chuy & Issyk-Kul cities, map long-press, offline Boom Gorge highway fallback, and 1-tap Yandex Navigator handoff.
-- **Safe City Speed Cameras with 3 Bundled Neural Russian Voices — Active Even in Background (`📷 Камеры`, v3.2–v3.3):** 100% offline studio neural voice packs bundled inside the APK (**👩 Alisa**, **👩 Svetlana**, **👨 Dmitry**) backed by `CockpitForegroundService` — announces *"Впереди камера на 60"* upon entering the **420 m** direction-aware cone and *"Снизьте скорость! Камера на 60!"* when exceeding the alert margin (default **`+9 km/h`**), even while Yandex Navigator or YouTube covers the launcher.
-- **Smart Adaptive `65°C` `MT6797` Thermal Governor (v3.2):** keeps all 10 cores active below `65°C` for fast cold app launches without ANR dialogs, automatically parking the 2 `Cortex-A72` furnace cores at `≥ 65°C` (`≤ 56°C` release).
-- **Managed Dashcam (`com.fvision.camera`):** launches on boot/ACC wake and auto-minimizes back to KC97 Cockpit after 4s.
-- **1 Hz CSV Trip Logger (`/sdcard/KC97Logs/`):** silent telemetry black box with 1-tap Share export.
+### 3. Native Dark Map, Point B Routing, Safe City Cameras & CSV Black Box (v2.0 – v3.3)
+- **Fast Dual-Pool Canvas Map (`NativeMapView`, EPSG:3395):** dedicated `diskExecutor` vs. network `executor` with exponential retry backoff so offline tiles in `/sdcard/KC97MapCache` render instantaneously regardless of weak mobile signal, live Yandex Traffic, 12s auto-recenter, and `KteAutoFloatBar` hidden.
+- **Point B Routing (`🏁 Маршрут`):** address search, Home/Work presets, offline Chuy & Issyk-Kul cities, map long-press with immediate direct `(lat, lon)` handoff to **Yandex Navigator**, automatic off-route recalculation, and offline Boom Gorge fallback.
+- **Safe City Speed Cameras with 3 Bundled Neural Russian Voices, Background Operation & Intersection Cluster Filter (`📷 Камеры`, v3.2–v3.3):**
+  - 100% offline studio neural voice packs bundled inside the APK (**👩 Alisa**, **👩 Svetlana**, **👨 Dmitry**) backed by `CockpitForegroundService` — warns at **420 m** (*"Впереди камера на 60"*) and on overspeed (`+9 km/h` default → *"Снизьте скорость! Камера на 60!"*) even while **Yandex Navigator** or **YouTube** covers the launcher.
+  - **1-Warning-Per-Intersection Filter (v3.3):** groups 4–6 omnidirectional (`dirType=0`) corner poles within a `190 m` intersection cluster and rejects parallel-street cameras outside your road corridor (`±58 m / ±85 m`), while immediately announcing stricter upcoming limits (e.g. `40 km/h` school zone after `60`).
+  - **Atomic Validated GitHub Camera Sync:** parses and validates camera count in memory before writing via `.tmp` + `sync()` + `renameTo()` so network/HTML errors can never wipe the `966`-camera database.
+- **Smart Adaptive `65°C` `MT6797` Thermal Governor (Active in Foreground & Background):** keeps all 10 cores active below `65°C` for fast cold app launches without ANR dialogs, automatically parking the 2 `Cortex-A72` furnace cores at `≥ 65°C` (`≤ 56°C` release).
+- **Managed Dashcam (`com.fvision.camera`):** launches on boot/ACC wake and auto-minimizes back to KC97 Cockpit after 4s (automatically disarmed if the driver opens another app).
+- **1 Hz CSV Trip Logger (`/sdcard/KC97Logs/`):** continuous background ECU + live GPS coordinate black box with clean `ACC OFF` file close and 1-tap Share export.
 
 ---
 

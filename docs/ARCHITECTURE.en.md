@@ -20,11 +20,11 @@ Core design principle — **zero external dependencies and zero WebViews**:
 | `MainActivity` | RHD/LHD responsive dashboard layout (default RHD for Honda Stream RN3: 67% map on left with center-edge controls + 33% telemetry on right beside the wheel; bottom 51% dock + 49% 2-row media deck), persistent background GPS & `MT6797` adaptive thermal control (`65°C / 56°C`), GPS+OBD tunnel speed watchdog, auto-night brightness, managed DVR autostart/minimize, and `UID 1000` static home Wi-Fi IP helper (`192.168.0.x` guarded). |
 | `CockpitForegroundService` | Ultra-lightweight `IMPORTANCE_LOW` Foreground Service active while `ACC` is ON (stopping on `ACTION_SCREEN_OFF`): keeps Android 8.0 1 Hz GPS, SpeedCam voice alerts, odometer fusion, and CPU thermal protection exempt from background throttling while Navigator or YouTube is fullscreen. |
 | `NativeMapView` | Multi-threaded raster tile renderer for Yandex Maps (EPSG:3395) with dedicated disk vs. network thread pools + retry backoff, live traffic (`jgo`), route polylines, speed camera markers, offline parent-tile fallback, and `ColorMatrix` night dimming. |
-| `ObdBridgeManager` | Process-wide single-instance (`INSTANCE_LOCK`) ELM327 v1.5 poller over `/dev/socket/goc_spp` (exact 12-byte MAC frame) + `/data/goc/bt_conf.ini` auto-discovery + `127.0.0.1:35000` TCP bridge + Speed-Density fuel computer + clean `ACTION_SCREEN_OFF` sleep close. |
-| `CarMediaListenerService` | `NotificationListenerService` + `MediaSessionManager` + background `MediaBrowser` cold-start `▶ Play` wakeup + `WRITE_SECURE_SETTINGS` self-heal + `su 0 dumpsys media_session` fallback: metadata, cover art, live `getQueue()` playlist, `skipToQueueItem()`, and native Like `♥` (`PlaybackState.CustomAction` / `Rating`) for Yandex Music & Spotify. |
+| `ObdBridgeManager` | Process-wide single-instance (`INSTANCE_LOCK` + `sppConnectGate`) ELM327 v1.5 poller over `/dev/socket/goc_spp` (exact 12-byte MAC frame) + `/data/goc/bt_conf.ini` auto-discovery + `127.0.0.1:35000` TCP bridge + Speed-Density fuel computer with dedicated multi-tank `calib_km`/`calib_liters` window + guaranteed `finally` reset & `ACTION_SCREEN_OFF` teardown. |
+| `CarMediaListenerService` | `NotificationListenerService` + `MediaSessionManager` + background `MediaBrowser` cold-start `▶ Play` wakeup (with `cancelPendingPlayFallbacks` on pause/sleep) + `WRITE_SECURE_SETTINGS` self-heal + `su 0 dumpsys media_session` fallback: metadata, cover art, live `getQueue()` playlist, `skipToQueueItem()`, and native Like `♥` (`PlaybackState.CustomAction` / `Rating`) for Yandex Music & Spotify. |
 | `MediaIconButton` | Custom vector Canvas renderer for oversized `PREV`, `PLAY`, `PAUSE`, `NEXT`, `MINUS`, `PLUS`, `HEART_OUTLINE`, and `HEART_FILLED` buttons. |
-| `SpeedCameraManager` | Direction-aware 420 m speed camera warner (`+9 km/h` default margin, 3 bundled offline studio Russian voice packs `Alisa / Svetlana / Dmitry` + TTS fallback + chime with `AudioFocus`), validated atomic GitHub Raw sync (`cameras/speedcam_kg.txt`), and separate `user_cameras.txt`. |
-| `RouteManager` | Nominatim geocoder, Home/Work favorites, persistent OSRM routing, and offline Chuy–Boom–Issyk-Kul corridor router. |
+| `SpeedCameraManager` | Direction-aware 420 m speed camera warner (`±58 m / ±85 m` road-corridor cross-track filter, `190 m` multi-pole intersection deduplication, `+9 km/h` default margin, 3 bundled `STORED` offline studio Russian voice packs `Alisa / Svetlana / Dmitry` + `AudioFocus`), validated atomic GitHub Raw sync (`cameras/speedcam_kg.txt`), and separate `user_cameras.txt`. |
+| `RouteManager` | Nominatim geocoder, `hasFix()`-guarded Home/Work favorites, persistent OSRM routing with proportional ETA & `> 260 m` automatic off-route recalculation, and offline Chuy–Boom–Issyk-Kul corridor router. |
 | `OfflineMapUpdater` | On-device Wi-Fi downloader for missing regional & `z=14` Boom Gorge offline tiles. |
 | `TripLogger` | Silent 1 Hz CSV telemetry black box (`/sdcard/KC97Logs/*.csv`, 30-day retention) with 1-tap Share export. |
 | `CarStatusView` / `AppDrawerDialog` | Dynamic top-down car graphic (headlights, brake lights, reverse) and 6-column dark app drawer. |
@@ -76,18 +76,35 @@ $$\text{Fuel Rate (L/h)} = \text{MAF}_{\text{est}} \cdot \frac{3600}{14.7 \cdot 
 - `99 .. 106°C` — 🟡 Yellow (`#FDE047` / `#3B2A0A`)
 - `≥ 107°C` — 🔴 Red (`#FCA5A5` / `#4C0D19`)
 
-### Anti-Drift Speedometer Fusion
-- **When ECU is live (`obdEcuReady == true`):**
-  - If `RPM < 150` and `ecuSpeed == 0` → strictly `0 km/h`.
-  - If `ecuSpeed == 0` → GPS jitter `< 10 km/h` is suppressed (`0 km/h`).
-  - If `ecuSpeed > 0` → uses accurate GPS speed (`accuracy < 30 m`), falling back to `ecuSpeed`.
-- **When ignition is OFF / no ECU:**
-  - Leaving `0 km/h` requires either a single clean fix `≥ 10 km/h` (`accuracy < 25 m`) or **2 consecutive fixes** `≥ 6 km/h` (`≥ 9 km/h` if `accuracy > 25 m`).
-  - Returns to `0 km/h` when speed drops `< 3 km/h`.
+### Anti-Drift Speedometer Fusion, 3.5 s Watchdog & Tunnel Fallback (v3.2–v3.3)
+- **Pure Satellite `GPS_PROVIDER` Stream:** `NETWORK_PROVIDER` subscription is omitted to prevent 300–1500 m cell-tower jumps, and stale `getLastKnownLocation` (`> 4 s`) only pans the initial map preview (`setInitialPreviewCenter`) without setting `hasFix()`.
+- **Unified ECU (`010D`) Fusion & Tunnel Fallback (`recomputeUnifiedSpeedAndWatchdog`):**
+  - When ECU is fresh (`≤ 3.5 s`) and `010D == 0` → strictly **`0 km/h`** regardless of `1400 RPM` cold fast-idle or roof GNSS multipath.
+  - When both GNSS & ECU are fresh and `010D > 0` → uses Doppler GNSS speed (within `8 km/h` agreement) while compensating PID `010D` integer `floor()` truncation (`+0.45 km/h`) and pre-ECU rollout distance for exact dashboard odometer parity.
+  - **Inside tunnels (`!gpsFresh && obdFresh`):** seamlessly switches speedometer to live ECU `010D` speed with **`◌ Тоннель • OBD`** status and clears any stale camera banner.
+  - When all sources drop (`> 3.5 s`), clears frozen speed values to **`—`** (`◌ Поиск GPS…`).
+- **Pre-ECU / Ignition OFF Stationary Deadband:** leaving `0 km/h` requires either `≥ 14 km/h` (`accuracy < 16 m`) or **3 consecutive fixes** `≥ 8 km/h` (`accuracy < 20 m`); returns to `0` below `5 km/h`.
 
 ---
 
-## 6. KTE / KC97 Hardware Interfaces
+## 6. Speed Camera Radar, Multi-Pole Intersection Deduplication & Background Service (v3.3)
+
+- **Uninterrupted Background Operation (`CockpitForegroundService`):** an `IMPORTANCE_LOW` Foreground Service runs while `ACC` is ON and stops on `ACTION_SCREEN_OFF`, allowing `LocationManager` and the 1 Hz watchdog to keep running underneath Yandex Navigator or YouTube.
+- **3-Layer "1 Intersection = 1 Announcement" Filter:**
+  1. **Road-Corridor Cross-Track Filter (`crossTrackM = dist · sin(offBow)`):** in addition to strict `±55°` front-hemisphere gating (dropping passed poles immediately), lateral offset is capped at `≤ 58 m` for omnidirectional urban cameras (`dirType == 0`) and `≤ 85 m` for directional highway cameras (`dirType == 1, 2`), rejecting cameras on parallel city streets 1 block (`180–250 m`) away.
+  2. **Intersection Cluster Cooldown (`190 m` + `16 s` gap):** announcing *«Впереди камера на 60»* automatically marks all 4–6 sibling corner poles within `190 m` as announced, unless an upcoming camera has a **stricter** positive limit (e.g., `40 km/h` school zone after `60`).
+  3. **No Audio Pile-Up & Atomic DB Sync:** `audioCurrentlyPlaying` drops overlapping calm advance alerts; all 66 voice MP3s are normalized to POSIX `/` `STORED` 4-byte `zipalign`ed entries in `build.ps1`; GitHub updates validate parsed camera counts in memory before atomic `.tmp` replacement.
+
+---
+
+## 7. Adaptive `MT6797 Helio X20` Thermal Governor (`65°C / 56°C`)
+
+- Below **`65°C`**, all **10 cores** (including `2× Cortex-A72 @ 2.31 GHz`) remain online for fast cold launches of Yandex Music, Spotify, and Navigator without background ANR dialogs.
+- At **`≥ 65°C`**, Cluster 2 (`cpu8/cpu9`, `2966 mW` cap via `/proc/ppm/policy/thermal_limit`) parks automatically until temperature cools to **`≤ 56°C`**, keeping the fanless head unit in the `55–64°C` range instead of `85–91°C`.
+
+---
+
+## 8. KTE / KC97 Hardware Interfaces
 
 | Signal | System Source | Values |
 |---|---|---|
