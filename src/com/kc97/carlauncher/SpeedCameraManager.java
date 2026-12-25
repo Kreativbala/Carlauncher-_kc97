@@ -103,10 +103,17 @@ public class SpeedCameraManager {
     private final File userDbFile;
     private final File customDbFile;
 
+    // Suppress duplicate poles on multi-camera "Safe City" intersections (4-6 poles within ~160m)
+    private static final double INTERSECTION_CLUSTER_RADIUS_M = 190.0;
+    private static final long MIN_ADVANCE_GAP_MS = 16_000L;
+
     private volatile List<SpeedCamera> cameras = Collections.emptyList();
     private final Map<Integer, Long> lastSpokenMs = new HashMap<>();
     private final Map<Integer, Long> lastAdvanceSpokenMs = new HashMap<>();
     private final Object audioPlayLock = new Object();
+    private long lastAnyAdvanceMs = 0L;
+    private int lastAnyAdvanceLimit = -1;
+    private volatile boolean audioCurrentlyPlaying = false;
 
     private TextToSpeech tts;
     private volatile boolean ttsReady = false;
@@ -379,11 +386,16 @@ public class SpeedCameraManager {
             if (dist > 420.0 || dist >= bestDist) continue;
 
             if (moving) {
-                // Ensure camera is AHEAD of the car (within +-55 deg of heading), or right beside (< 45m)
+                // Camera MUST be ahead of the car's front bumper (within +-55 deg) AND inside our road corridor
+                // (prevents 420m wide cone from picking up cameras on parallel city streets 180-250m to the left/right!)
                 double brgToCam = bearingDeg(carLat, carLon, c.lat, c.lon);
-                if (dist > 45.0 && angleDiff(carBearing, brgToCam) > 55.0) continue;
+                double offBow = angleDiff(carBearing, brgToCam);
+                if (offBow > 55.0) continue;
+                double crossTrackM = dist * Math.sin(Math.toRadians(offBow));
+                double maxCorridorHalfWidthM = (c.dirType == 0) ? 58.0 : 85.0;
+                if (crossTrackM > maxCorridorHalfWidthM) continue;
 
-                // Respect camera direction so opposite-lane cameras don't trigger!
+                // Respect camera direction so opposite-lane & cross-street cameras don't trigger!
                 if (c.dirType == 1) {
                     if (angleDiff(carBearing, c.direction) > 55.0) continue;
                 } else if (c.dirType == 2) {
@@ -401,22 +413,48 @@ public class SpeedCameraManager {
         if (audioEnabled) {
             long now = SystemClock.elapsedRealtime();
             if (overspeed) {
-                if (lastAdvanceSpokenMs != null) lastAdvanceSpokenMs.put(bestCam.id, now);
+                markIntersectionClusterSpoken(lastAdvanceSpokenMs, list, bestCam, now);
                 Long prev = lastSpokenMs != null ? lastSpokenMs.get(bestCam.id) : null;
                 if (prev == null || (now - prev) > 13_000L) {
-                    if (lastSpokenMs != null) lastSpokenMs.put(bestCam.id, now);
+                    markIntersectionClusterSpoken(lastSpokenMs, list, bestCam, now);
+                    lastAnyAdvanceMs = now;
+                    lastAnyAdvanceLimit = bestCam.speedLimit;
                     triggerAudioAlert(bestCam.speedLimit, true);
                 }
             } else if (speedKmh >= 18) {
-                // Calm advance voice announcement upon entering the 420m camera zone ("Впереди камера на 60")
+                // Calm advance voice announcement: 1 warning per intersection complex (suppresses 4-6 dirType=0 corner poles!)
                 Long prevAdv = lastAdvanceSpokenMs != null ? lastAdvanceSpokenMs.get(bestCam.id) : null;
-                if (prevAdv == null || (now - prevAdv) > 75_000L) {
-                    if (lastAdvanceSpokenMs != null) lastAdvanceSpokenMs.put(bestCam.id, now);
+                boolean sameOrHigherRecent = lastAnyAdvanceMs > 0L
+                        && (now - lastAnyAdvanceMs) < MIN_ADVANCE_GAP_MS
+                        && !isStricterLimit(bestCam.speedLimit, lastAnyAdvanceLimit);
+                if ((prevAdv == null || (now - prevAdv) > 75_000L) && !sameOrHigherRecent) {
+                    markIntersectionClusterSpoken(lastAdvanceSpokenMs, list, bestCam, now);
+                    lastAnyAdvanceMs = now;
+                    lastAnyAdvanceLimit = bestCam.speedLimit;
                     triggerAudioAlert(bestCam.speedLimit, false);
                 }
             }
         }
         return new CameraAlert(bestCam, (int) Math.round(bestDist), overspeed);
+    }
+
+    private static boolean isStricterLimit(int candidateLimit, int referenceLimit) {
+        return candidateLimit > 0 && (referenceLimit <= 0 || candidateLimit < referenceLimit);
+    }
+
+    private static void markIntersectionClusterSpoken(Map<Integer, Long> map, List<SpeedCamera> list,
+                                                      SpeedCamera source, long now) {
+        if (map == null) return;
+        map.put(source.id, now);
+        for (int i = 0; i < list.size(); i++) {
+            SpeedCamera other = list.get(i);
+            if (other.id == source.id) continue;
+            if (Math.abs(other.lat - source.lat) > 0.0022 || Math.abs(other.lon - source.lon) > 0.0030) continue;
+            if (isStricterLimit(other.speedLimit, source.speedLimit)) continue;
+            if (haversineMeters(source.lat, source.lon, other.lat, other.lon) <= INTERSECTION_CLUSTER_RADIUS_M) {
+                map.put(other.id, now);
+            }
+        }
     }
 
     public void testAlertNow() {
@@ -428,9 +466,11 @@ public class SpeedCameraManager {
     }
 
     private void triggerAudioAlert(final int speedLimit, final boolean overspeed) {
+        if (!overspeed && audioCurrentlyPlaying) return;
         new Thread(() -> {
             Object lock = audioPlayLock != null ? audioPlayLock : SpeedCameraManager.class;
             synchronized (lock) {
+                audioCurrentlyPlaying = true;
                 AudioFocusRequest focusReq = null;
                 try {
                     if (audioManager != null) {
@@ -470,6 +510,7 @@ public class SpeedCameraManager {
                     }
                 } catch (Throwable ignored) {
                 } finally {
+                    audioCurrentlyPlaying = false;
                     if (audioManager != null) {
                         if (Build.VERSION.SDK_INT >= 26 && focusReq != null) {
                             audioManager.abandonAudioFocusRequest(focusReq);
