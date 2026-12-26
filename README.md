@@ -5,7 +5,7 @@
 **Ultra-lightweight dark automotive launcher for Android head units (KTE / KC97 / MT6797 / Android 8.0+)**  
 *Native Canvas Map, Traffic & SpeedCams (0 WebViews) • Auto-Connect Blue ELM327 v1.5 (`goc_spp`) • Full-Width 2-Row Media Deck with Like ♥ • Auto-Night Headlights*
 
-[![Version](https://img.shields.io/badge/version-3.4-00D4FF?style=for-the-badge)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.5-00D4FF?style=for-the-badge)](CHANGELOG.md)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-34D399?style=for-the-badge)](#requirements--build-from-source)
 [![APK Size](https://img.shields.io/badge/APK%20size-~1.5%20MB%20(3%20voices)-F59E0B?style=for-the-badge)](KC97-Cockpit-Launcher.apk)
 [![RAM Usage](https://img.shields.io/badge/RAM-~50%20MB%20(0%20WebViews)-8B5CF6?style=for-the-badge)](docs/ARCHITECTURE.en.md)
@@ -33,7 +33,7 @@ Many aftermarket Chinese Android head units (e.g., **KC97 / X20G_CJ01_KTE / Heli
 
 ---
 
-## Key Features (v3.4)
+## Key Features (v3.5)
 
 ### 0. Right-Hand Drive (RHD) Cockpit Ergonomics + 1-Tap RHD/LHD Switcher (v3.0)
 - **OEM-standard Right-Hand Drive layout by default (calibrated for Honda Stream RN3):**
@@ -64,9 +64,9 @@ Many aftermarket Chinese Android head units (e.g., **KC97 / X20G_CJ01_KTE / Heli
 ### 3. Native Dark Map, Point B Routing, Safe City Cameras & CSV Black Box (v2.0 – v3.4)
 - **Self-Healing Dual-Pool Canvas Map (`NativeMapView`, EPSG:3395):** dedicated `diskExecutor` vs. network `executor` with exponential backoff, automatic deletion & re-download of corrupt cached PNGs, atomic `.tmp` + `fsync` + `rename` writes, live Yandex Traffic, 12s auto-recenter, and `KteAutoFloatBar` hidden.
 - **True Segment-Projected Point B Routing (`🏁 Маршрут`, v3.4):** exact `pointToSegmentMeters` projection onto polyline segments (zero false reroutes on decimated long highways), active OSRM route preservation when offline, live polyline refresh on real `> 260 m` off-course reroutes, address search, Home/Work presets, and direct `(lat, lon)` handoff to **Yandex Navigator**.
-- **Safe City Speed Cameras with 3 Bundled Neural Russian Voices, Background Service & Curve Corridor (`📷 Камеры`, v3.2–v3.4):**
-  - 100% offline studio neural voice packs bundled inside the APK (**👩 Alisa**, **👩 Svetlana**, **👨 Dmitry**) backed by `CockpitForegroundService` — warns at **420 m** and on overspeed (`+9 km/h`) even under **Yandex Navigator** or **YouTube**, and uses generic *"Впереди камера"* for unknown-limit (`SPEED=0`) intersection cameras.
-  - **1-Warning-Per-Intersection + Highway Curve Corridor (`d²/2R`, v3.4):** groups 4–6 omnidirectional (`dirType=0`) corner poles within `190 m`, stays narrow in city traffic to reject parallel streets, and widens quadratically with distance and highway speed (`90 km/h @ 420 m → 190 m`, catching `R=500 m` curve cameras at full `420 m`).
+- **Safe City Speed Cameras with 3 Bundled Neural Russian Voices, Background Service & Curve Corridor (`📷 Камеры`, v3.2–v3.5):**
+  - 100% offline studio neural voice packs bundled inside the APK (**👩 Alisa**, **👩 Svetlana**, **👨 Dmitry**) backed by `CockpitForegroundService` — warns at **420 m** and on overspeed (`+9 km/h`) even under **Yandex Navigator** or **YouTube**; unknown-limit (`SPEED=0`) intersection cameras announce generic *"Впереди камера"* at normal speed and urgent `over_gen.mp3` (*"Снизьте скорость! Впереди камера!"*) above **`≥ 70 km/h`**.
+  - **1-Warning-Per-Intersection + Adaptive Curve Corridor (`sqrt(distNorm)`, v3.5):** groups 4–6 omnidirectional (`dirType=0`) corner poles within `190 m`, detects sharp `R=300 m` urban curves at **`~255 m`** (~15 s at 60 km/h) and `R=500 m` highway curves at **`410–420 m`** (at 90 km/h), while rejecting parallel city streets `≥ 166 m` away.
   - **Timestamped Atomic GitHub Camera Sync (`# DB_EPOCH`):** automatically selects the fresher database between `/sdcard` GitHub syncs and newly installed APKs, validating parsed camera count before atomic `.tmp` replacement.
 - **Smart Adaptive `65°C` `MT6797` Thermal Governor (Active in Foreground & Background):** keeps all 10 cores active below `65°C` for fast cold app launches without ANR dialogs, automatically parking the 2 `Cortex-A72` furnace cores at `≥ 65°C` (`≤ 56°C` release).
 - **Managed Dashcam (`com.fvision.camera`):** launches on boot/ACC wake and auto-minimizes back to KC97 Cockpit after 4s (automatically disarmed if the driver opens another app).
@@ -101,10 +101,10 @@ The launcher syncs directly against [`cameras/speedcam_kg.txt`](cameras/speedcam
 
 ```powershell
 .\install.ps1 -DeviceIp <HEAD_UNIT_IP>
-# Optional: disable Wi-Fi ADB after deployment:
-.\install.ps1 -DeviceIp <HEAD_UNIT_IP> -DisableWifiAdb
+# Optional: keep Wi-Fi ADB (port 5555) enabled for future wireless updates:
+.\install.ps1 -DeviceIp <HEAD_UNIT_IP> -EnableWifiAdb
 ```
-[install.ps1](install.ps1) installs [KC97-Cockpit-Launcher.apk](KC97-Cockpit-Launcher.apk), registers `/kuser/app/KC97CarLauncher/` (`FLAG_SYSTEM`), grants all permissions including `WRITE_SECURE_SETTINGS`, updates `/ksys/etc/accwhitelist.conf` & `recentlist.conf`, syncs Wi-Fi ADB state with launcher preferences, hides `FloatBar`, and sets KC97 Cockpit as the default Home launcher (supports optional gitignored `local.env.ps1` for local deployment defaults).
+[install.ps1](install.ps1) installs [KC97-Cockpit-Launcher.apk](KC97-Cockpit-Launcher.apk), registers `/kuser/app/KC97CarLauncher/` (`FLAG_SYSTEM`), grants all permissions including `WRITE_SECURE_SETTINGS`, updates `/ksys/etc/accwhitelist.conf` & `recentlist.conf`, provisions settings via non-exported `ProvisioningReceiver` (Wi-Fi ADB defaults to **OFF** unless `-EnableWifiAdb` is passed), hides `FloatBar`, and sets KC97 Cockpit as the default Home launcher (supports optional gitignored `local.env.ps1` for local deployment defaults).
 
 ---
 

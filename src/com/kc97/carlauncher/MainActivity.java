@@ -61,11 +61,17 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
     private static final String KEY_AUTO_DVR = "auto_start_dvr_v24";
     private static final String KEY_RHD_SWAP = "rhd_car_right_v29";
     private static final String KEY_COOL_CPU = "cool_cpu_8core_v31";
-    private static final String KEY_WIFI_ADB = "wifi_adb_enabled_v33";
-    private static final String KEY_HOME_WIFI_SSID = "home_wifi_ssid";
-    private static final String KEY_HOME_WIFI_IP = "home_wifi_static_ip";
-    private static final String KEY_HOME_WIFI_GW = "home_wifi_gateway";
-    private static final String KEY_OBD_MAC = "obd_mac";
+    static final String KEY_WIFI_ADB = "wifi_adb_enabled_v33";
+    static final String KEY_HOME_WIFI_SSID = "home_wifi_ssid";
+    static final String KEY_HOME_WIFI_IP = "home_wifi_static_ip";
+    static final String KEY_HOME_WIFI_GW = "home_wifi_gateway";
+    static final String KEY_OBD_MAC = "obd_mac";
+    private static final java.util.regex.Pattern IPV4_PATTERN = java.util.regex.Pattern.compile(
+            "^(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}$");
+
+    static boolean isValidIpv4(String s) {
+        return s != null && IPV4_PATTERN.matcher(s.trim()).matches();
+    }
     private static final String TAB_YANDEX = CarMediaListenerService.PKG_YANDEX;
     private static final String TAB_SPOTIFY = CarMediaListenerService.PKG_SPOTIFY;
     private static final String TAB_BLUETOOTH = "kte_bt_music";
@@ -350,8 +356,6 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         offlineMapUpdater = new OfflineMapUpdater(this);
         tripLogger = new TripLogger(this);
 
-        applyProvisioningExtras(getIntent(), false);
-
         setContentView(buildRootLayout());
         requestPermissionsIfNeeded();
         CockpitForegroundService.startIfNeeded(this);
@@ -390,63 +394,6 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
 
         // Managed DVR ("Стражи безопасности") autostart + guaranteed auto-minimize on boot & ACC wake!
         triggerManagedDvrAutostart(false);
-    }
-
-    @Override
-    protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent);
-        setIntent(intent);
-        applyProvisioningExtras(intent, true);
-    }
-
-    /**
-     * Allows install.ps1 / ADB provisioning to set Wi-Fi ADB, optional Home Wi-Fi static IP, and optional OBD MAC
-     * directly in SharedPreferences without hardcoding personal network/device identifiers in open-source code.
-     */
-    private void applyProvisioningExtras(Intent intent, boolean applyImmediately) {
-        if (intent == null || prefs == null) return;
-        SharedPreferences.Editor ed = prefs.edit();
-        boolean changed = false;
-        Boolean newAdb = null;
-        boolean wifiChanged = false;
-        String newMac = null;
-
-        if (intent.hasExtra("set_wifi_adb")) {
-            newAdb = intent.getBooleanExtra("set_wifi_adb", false);
-            ed.putBoolean(KEY_WIFI_ADB, newAdb);
-            changed = true;
-        }
-        if (intent.hasExtra("set_home_ssid")) {
-            String ssid = intent.getStringExtra("set_home_ssid");
-            ed.putString(KEY_HOME_WIFI_SSID, ssid != null ? ssid.trim() : "");
-            changed = true;
-            wifiChanged = true;
-        }
-        if (intent.hasExtra("set_home_ip")) {
-            String ip = intent.getStringExtra("set_home_ip");
-            ed.putString(KEY_HOME_WIFI_IP, ip != null ? ip.trim() : "");
-            changed = true;
-            wifiChanged = true;
-        }
-        if (intent.hasExtra("set_home_gw")) {
-            String gw = intent.getStringExtra("set_home_gw");
-            ed.putString(KEY_HOME_WIFI_GW, gw != null ? gw.trim() : "");
-            changed = true;
-            wifiChanged = true;
-        }
-        if (intent.hasExtra("set_obd_mac")) {
-            newMac = ObdBridgeManager.sanitizeMac(intent.getStringExtra("set_obd_mac"));
-            ed.putString(KEY_OBD_MAC, newMac);
-            changed = true;
-        }
-        if (changed) {
-            ed.apply();
-        }
-        if (applyImmediately) {
-            if (newAdb != null) applyWifiAdbSettingAsync(newAdb);
-            if (wifiChanged) new Thread(this::ensureHomeWifiStaticIp, "KC97-WifiCfg").start();
-            if (newMac != null && obdManager != null) obdManager.setCustomObdMac(newMac);
-        }
     }
 
     private long lastDvrAutoCycleMs = 0L;
@@ -618,15 +565,23 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         String targetSsid = prefs.getString(KEY_HOME_WIFI_SSID, "").trim();
         String targetIp = prefs.getString(KEY_HOME_WIFI_IP, "").trim();
         String targetGw = prefs.getString(KEY_HOME_WIFI_GW, "").trim();
-        if (targetSsid.isEmpty() || targetIp.isEmpty()) return;
+        if (targetSsid.isEmpty() || !isValidIpv4(targetIp)) return;
         if (targetGw.isEmpty()) {
             int lastDot = targetIp.lastIndexOf('.');
             if (lastDot <= 0) return;
             targetGw = targetIp.substring(0, lastDot) + ".1";
         }
+        if (!isValidIpv4(targetGw)) return;
 
         try {
-            byte[] gwBytes = java.net.InetAddress.getByName(targetGw).getAddress();
+            java.net.InetAddress ipObj = java.net.InetAddress.getByName(targetIp);
+            java.net.InetAddress gwObj = java.net.InetAddress.getByName(targetGw);
+            if (!(ipObj instanceof java.net.Inet4Address) || !(gwObj instanceof java.net.Inet4Address)) return;
+            String canonicalIp = ipObj.getHostAddress();
+            String canonicalGw = gwObj.getHostAddress();
+            if (!isValidIpv4(canonicalIp) || !isValidIpv4(canonicalGw)) return;
+
+            byte[] gwBytes = gwObj.getAddress();
             if (gwBytes.length != 4) return;
             WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
             if (wm != null) {
@@ -647,7 +602,7 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
                     for (WifiConfiguration cfg : list) {
                         if (cfg != null && cfg.SSID != null && targetSsid.equalsIgnoreCase(cfg.SSID.replace("\"", "").trim())) {
                             Object curIpCfg = cfg.getClass().getMethod("getIpConfiguration").invoke(cfg);
-                            if (curIpCfg != null && curIpCfg.toString().contains("STATIC") && curIpCfg.toString().contains(targetIp)) {
+                            if (curIpCfg != null && curIpCfg.toString().contains("STATIC") && curIpCfg.toString().contains(canonicalIp)) {
                                 return; // Already permanently pinned!
                             }
                         }
@@ -657,9 +612,12 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
             String ssidB64 = android.util.Base64.encodeToString(
                     targetSsid.getBytes(java.nio.charset.StandardCharsets.UTF_8), android.util.Base64.NO_WRAP);
             String apkPath = getApplicationInfo().sourceDir;
-            String cmd = "CLASSPATH=" + apkPath + " app_process /system/bin com.kc97.carlauncher.MainActivity --pin-static-wifi "
-                    + "'" + ssidB64 + "' '" + targetIp + "' '" + targetGw + "'";
-            Process p = Runtime.getRuntime().exec(new String[]{"su", "1000", "sh", "-c", cmd});
+            // Zero shell interpolation: pass all dynamic values strictly as positional argv ($1..$4) to constant sh script!
+            Process p = Runtime.getRuntime().exec(new String[]{
+                    "su", "1000", "sh", "-c",
+                    "CLASSPATH=\"$1\" exec app_process /system/bin com.kc97.carlauncher.MainActivity --pin-static-wifi \"$2\" \"$3\" \"$4\"",
+                    "--", apkPath, ssidB64, canonicalIp, canonicalGw
+            });
             p.waitFor();
         } catch (Throwable e) {
             Log.w("KC97_WIFI", "Static IP setup note: " + e.getMessage());
@@ -679,7 +637,7 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
                     java.nio.charset.StandardCharsets.UTF_8).trim();
             String targetIpStr = args[2].trim();
             String targetGwStr = args[3].trim();
-            if (targetSsid.isEmpty() || targetIpStr.isEmpty() || targetGwStr.isEmpty()) return;
+            if (targetSsid.isEmpty() || !isValidIpv4(targetIpStr) || !isValidIpv4(targetGwStr)) return;
 
             android.os.IBinder b = (android.os.IBinder) Class.forName("android.os.ServiceManager")
                     .getMethod("getService", String.class).invoke(null, "wifi");
@@ -2383,6 +2341,14 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
                     String ssid = etSsid.getText().toString().trim();
                     String ip = etIp.getText().toString().trim();
                     String gw = etGw.getText().toString().trim();
+                    if (!ip.isEmpty() && !isValidIpv4(ip)) {
+                        Toast.makeText(this, "Некорректный IPv4 (пример: 192.168.1.50)", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    if (!gw.isEmpty() && !isValidIpv4(gw)) {
+                        Toast.makeText(this, "Некорректный шлюз IPv4 (пример: 192.168.1.1)", Toast.LENGTH_LONG).show();
+                        return;
+                    }
                     prefs.edit()
                             .putString(KEY_HOME_WIFI_SSID, ssid)
                             .putString(KEY_HOME_WIFI_IP, ip)
@@ -3020,9 +2986,11 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
             return;
         }
         boolean hasLimit = alert.camera.speedLimit > 0;
-        if (alert.overspeed && hasLimit) {
-            tvCameraBanner.setText(String.format(Locale.US, "⚠ СНИЗЬТЕ СКОРОСТЬ! Камера %d • %d м",
-                    alert.camera.speedLimit, alert.distanceMeters));
+        if (alert.overspeed) {
+            String warnTitle = hasLimit
+                    ? String.format(Locale.US, "⚠ СНИЗЬТЕ СКОРОСТЬ! Камера %d • %d м", alert.camera.speedLimit, alert.distanceMeters)
+                    : String.format(Locale.US, "⚠ СНИЗЬТЕ СКОРОСТЬ! Камера контроля • %d м", alert.distanceMeters);
+            tvCameraBanner.setText(warnTitle);
             tvCameraBanner.setTextColor(Color.WHITE);
             tvCameraBanner.setBackground(makeCardDrawable("#EBDC2626", "#FCA5A5", 14));
         } else {

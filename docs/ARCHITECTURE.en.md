@@ -1,6 +1,6 @@
 **🇬🇧 English** | **[🇷🇺 Русский](ARCHITECTURE.md)**
 
-# Technical Architecture — KC97 Cockpit Launcher (v3.4)
+# Technical Architecture — KC97 Cockpit Launcher (v3.5)
 
 ## 1. Target Platform & Design Philosophy
 
@@ -17,7 +17,8 @@ Core design principle — **zero external dependencies and zero WebViews**:
 
 | Class | Responsibility |
 |---|---|
-| `MainActivity` | RHD/LHD responsive dashboard layout (default RHD for Honda Stream RN3: 67% map on left with center-edge controls + 33% telemetry on right beside the wheel; bottom 51% dock + 49% 2-row media deck), unconditional `GPS_PROVIDER` registration + `onProviderEnabled()`, persistent background `MT6797` adaptive thermal control (`65°C / 56°C`), GPS+OBD tunnel speed watchdog, auto-night brightness, managed DVR autostart/minimize, and optional `UID 1000` static Home Wi-Fi IP helper with dynamic gateway subnet guard. |
+| `MainActivity` | RHD/LHD responsive dashboard layout (default RHD for Honda Stream RN3: 67% map on left with center-edge controls + 33% telemetry on right beside the wheel; bottom 51% dock + 49% 2-row media deck), unconditional `GPS_PROVIDER` registration + `onProviderEnabled()`, persistent background `MT6797` adaptive thermal control (`65°C / 56°C`), GPS+OBD tunnel speed watchdog, auto-night brightness, managed DVR autostart/minimize, and optional `UID 1000` static Home Wi-Fi IP helper with strict IPv4 validation & positional `$1..$4` `argv` (zero shell interpolation). |
+| `ProvisioningReceiver` | Non-exported (`android:exported="false"`, `WRITE_SECURE_SETTINGS`) provisioning receiver invoked strictly by `root/ADB` during `install.ps1` (blocked for all third-party apps): updates Wi-Fi ADB toggle, strict IPv4 Home Wi-Fi config, and OBD MAC. |
 | `CockpitForegroundService` | Ultra-lightweight `IMPORTANCE_LOW` Foreground Service active while `ACC` is ON (stopping on `ACTION_SCREEN_OFF`): keeps Android 8.0 1 Hz GPS, SpeedCam voice alerts, odometer fusion, and CPU thermal protection exempt from background throttling while Navigator or YouTube is fullscreen. |
 | `NativeMapView` | Multi-threaded raster tile renderer for Yandex Maps (EPSG:3395) with dedicated disk vs. network thread pools + retry backoff, automatic corrupt-tile deletion & network re-fetch, atomic `.tmp` + `fsync` writes, live traffic (`jgo`), route polylines, speed camera markers, and `ColorMatrix` night dimming. |
 | `ObdBridgeManager` | Process-wide single-instance (`INSTANCE_LOCK` + `sppConnectGate`) ELM327 v1.5 poller over `/dev/socket/goc_spp` (exact 12-byte MAC frame) + `/data/goc/bt_conf.ini` auto-discovery + `127.0.0.1:35000` TCP bridge + Speed-Density fuel computer with multi-tank `calib_km`/`calib_liters` window, `≈` GPS-fallback fuel tagging, and `finally` / `ACTION_SCREEN_OFF` teardown. |
@@ -87,13 +88,13 @@ $$\text{Fuel Rate (L/h)} = \text{MAF}_{\text{est}} \cdot \frac{3600}{14.7 \cdot 
 
 ---
 
-## 6. Speed Camera Radar, Multi-Pole Intersection Deduplication & Background Service (v3.3–v3.4)
+## 6. Speed Camera Radar, Multi-Pole Intersection Deduplication & Background Service (v3.3–v3.5)
 
 - **Uninterrupted Background Operation (`CockpitForegroundService`):** an `IMPORTANCE_LOW` Foreground Service runs while `ACC` is ON and stops on `ACTION_SCREEN_OFF`, allowing `LocationManager` and the 1 Hz watchdog to keep running underneath Yandex Navigator or YouTube.
-- **3-Layer "1 Intersection = 1 Announcement" & Highway Curve Corridor:**
-  1. **Dynamic Road-Corridor Cross-Track Filter (`computeDynamicCorridorHalfWidthM`):** in addition to strict `±55°` front-hemisphere gating, lateral offset `crossTrackM = dist · sin(offBow)` scales quadratically with distance and highway speed (`d² / 2R` curve geometry): narrow in city traffic (`≤ 60 km/h` → `40–75 m`) to reject parallel city streets `180–250 m` away, expanding to `190 m` at `90 km/h @ 420 m` so `R = 500 m` curve cameras trigger at full `420 m`.
+- **3-Layer "1 Intersection = 1 Announcement" & Adaptive Curve Corridor:**
+  1. **Adaptive Road-Corridor Cross-Track Filter (`computeDynamicCorridorHalfWidthM`, `sqrt(distNorm)`):** in addition to strict `±55°` front-hemisphere gating, lateral offset `crossTrackM = dist · sin(offBow)` scales `58 → 125 m` in city traffic (catching sharp `R = 300 m` curves at **`~255 m` / ~15 s at 60 km/h** while rejecting parallel city streets `≥ 166 m` away) and expands to `195 m` at `90 km/h @ 420 m` (catching `R = 500 m` highway curves at full `410–420 m`).
   2. **Intersection Cluster Cooldown (`190 m` + `16 s` gap):** announcing *«Впереди камера на 60»* automatically marks all 4–6 sibling corner poles within `190 m` as announced, unless an upcoming camera has a **stricter** positive limit (e.g., `40 km/h` school zone after `60`).
-  3. **Timestamped `# DB_EPOCH` Selection, Honest `SPEED=0` & Atomic DB Sync:** unknown-limit intersection cameras retain `SPEED=0` (announcing generic *«Впереди камера»*); `reloadCameras()` compares `# DB_EPOCH` headers so newer APK assets override older `/sdcard` syncs and vice versa; all 66 voice MP3s are normalized to POSIX `/` `STORED` 4-byte `zipalign`ed entries.
+  3. **Timestamped `# DB_EPOCH` Selection, Honest `SPEED=0` + `≥ 70 km/h` `over_gen.mp3` Alert:** unknown-limit intersection cameras retain `SPEED=0` (announcing generic *«Впереди камера»* normally and urgent `over_gen.mp3` + red banner above `≥ 70 km/h`); `reloadCameras()` compares `# DB_EPOCH` headers so newer APK assets override older `/sdcard` syncs and vice versa; all 66 voice MP3s are normalized to POSIX `/` `STORED` 4-byte `zipalign`ed entries.
 
 ---
 

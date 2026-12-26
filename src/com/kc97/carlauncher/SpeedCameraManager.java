@@ -429,7 +429,12 @@ public class SpeedCameraManager {
 
         if (bestCam == null) return null;
 
-        boolean overspeed = bestCam.speedLimit > 0 && speedKmh >= (bestCam.speedLimit + overspeedMargin);
+        // For cameras with known speed limit: warn at (limit + margin).
+        // For unknown-limit urban intersection cameras (speedLimit == 0): warn with over_gen.mp3 above >= 70 km/h
+        // (matching default 60 km/h city limit + margin) so speeding at 80-100 km/h still gets an urgent slowdown alert!
+        boolean overspeed = bestCam.speedLimit > 0
+                ? (speedKmh >= (bestCam.speedLimit + overspeedMargin))
+                : (speedKmh >= Math.max(70, 60 + overspeedMargin));
         if (audioEnabled) {
             long now = SystemClock.elapsedRealtime();
             if (overspeed) {
@@ -461,14 +466,16 @@ public class SpeedCameraManager {
     public static double computeDynamicCorridorHalfWidthM(int dirType, double distMeters, int speedKmh) {
         double distNorm = Math.max(0.0, Math.min(1.0, distMeters / 420.0));
         if (dirType == 0) {
-            // Urban omnidirectional intersection cameras: strict street corridor (45m near -> 62m at 420m; +up to 35m above 75 km/h)
-            double hwyExtra = speedKmh > 75 ? Math.min(35.0, (speedKmh - 75) * 1.4) : 0.0;
-            return 45.0 + 17.0 * distNorm + hwyExtra * distNorm * distNorm;
+            // Urban omnidirectional corner poles: keep corridor strict enough to ignore parallel streets (166-240m away),
+            // while allowing urban curves up to ~100m and widening gently at highway speeds.
+            double hwyExtra = speedKmh > 70 ? Math.min(45.0, (speedKmh - 70) * 1.5) : 0.0;
+            return 55.0 + (45.0 + hwyExtra) * Math.sqrt(distNorm);
         }
-        // Directional cameras: narrow in city (<=60 km/h -> 40..75m), widening quadratically with speed & distance
-        // (at 90 km/h & 420m -> 190m lateral allowance, matching R>=470m curve chord offset d^2/(2R) = 176m!)
+        // Directional radar cones: generous near/mid-range (58m -> 125m in city via sqrt(distNorm)) so sharp R=300m
+        // urban curves trigger at ~255-260m (~15s at 60 km/h) while rejecting parallel streets >=166m away;
+        // widens smoothly with highway speed (90 km/h @ 420m -> 195m) so R=500m highway curves trigger at full 410-420m!
         double hwyFactor = Math.max(0.0, Math.min(1.0, (speedKmh - 60.0) / 30.0));
-        return 40.0 + (35.0 + 115.0 * hwyFactor) * distNorm * distNorm;
+        return 58.0 + (67.0 + 70.0 * hwyFactor) * Math.sqrt(distNorm);
     }
 
     private static boolean isStricterLimit(int candidateLimit, int referenceLimit) {
