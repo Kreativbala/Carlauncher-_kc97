@@ -12,6 +12,7 @@ import re
 import ssl
 import subprocess
 import sys
+import time
 import urllib.request
 
 MIN_EXPECTED_CAMERAS = 500
@@ -147,11 +148,12 @@ def main():
 
         # Speed limit extraction
         m_spd = re.search(r"Ограничение скорости:\s*(\d+)", body)
-        spd = int(m_spd.group(1)) if m_spd else 60
+        spd = int(m_spd.group(1)) if m_spd else 0
         cam_type = 1
         if spd == 0:
-            # Red-light / intersection Safe City complex ("Автоураган" / "Призма" on 60 km/h urban roads)
-            spd = 60
+            # Red-light / stop-line / intersection Safe City complex without posted speed limit:
+            # keep spd = 0 so launcher announces generic "Впереди камера" instead of inventing "60"!
+            spd = 0
             cam_type = 2
         elif spd < 20 or spd > 130:
             spd = 60
@@ -204,8 +206,11 @@ def main():
             "Существующая база cameras/speedcam_kg.txt НЕ перезаписана!"
         )
 
+    now_epoch = int(time.time())
+    now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_epoch))
     lines = [
         "# KC97 Cockpit Complete Kyrgyzstan SpeedCam Database (SpeedCamOnLine.ru KG Live Sync)",
+        f"# DB_EPOCH: {now_epoch} ({now_iso})",
         "# Covers Bishkek, Chuy (Chaldovar-Kara-Balta-Belovodskoe-Sokuluk-Kant-Tokmok-Kemin), Boom, Issyk-Kul, Bishkek-Osh, Osh, Jalal-Abad, Talas, Naryn",
         "# Format (SpeedCamOnLine / Navitel): IDX,X(lon),Y(lat),TYPE,SPEED,DIRTYPE,DIRECTION",
         "IDX,X,Y,TYPE,SPEED,DIRTYPE,DIRECTION",

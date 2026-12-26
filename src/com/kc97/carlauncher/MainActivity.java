@@ -62,6 +62,10 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
     private static final String KEY_RHD_SWAP = "rhd_car_right_v29";
     private static final String KEY_COOL_CPU = "cool_cpu_8core_v31";
     private static final String KEY_WIFI_ADB = "wifi_adb_enabled_v33";
+    private static final String KEY_HOME_WIFI_SSID = "home_wifi_ssid";
+    private static final String KEY_HOME_WIFI_IP = "home_wifi_static_ip";
+    private static final String KEY_HOME_WIFI_GW = "home_wifi_gateway";
+    private static final String KEY_OBD_MAC = "obd_mac";
     private static final String TAB_YANDEX = CarMediaListenerService.PKG_YANDEX;
     private static final String TAB_SPOTIFY = CarMediaListenerService.PKG_SPOTIFY;
     private static final String TAB_BLUETOOTH = "kte_bt_music";
@@ -98,6 +102,7 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
     private boolean hadAnySpeedSource = false;
     private long lastWatchdogThermalCheckMs = 0L;
     private boolean locationUpdatesRegistered = false;
+    private boolean gnssCallbackRegistered = false;
 
     private final Runnable backgroundWatchdogUpdater = new Runnable() {
         @Override
@@ -345,6 +350,8 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         offlineMapUpdater = new OfflineMapUpdater(this);
         tripLogger = new TripLogger(this);
 
+        applyProvisioningExtras(getIntent(), false);
+
         setContentView(buildRootLayout());
         requestPermissionsIfNeeded();
         CockpitForegroundService.startIfNeeded(this);
@@ -361,8 +368,14 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
             updateRouteBanner();
             mapView.setOnMapLongPressListener(this::showLongPressPointBDialog);
         }
+        routeManager.setRouteChangeListener(route -> {
+            if (mapView != null) {
+                mapView.setRoutePoints(route != null ? route.points : null);
+            }
+            updateRouteBanner();
+        });
 
-        String savedMac = prefs.getString("obd_mac", ObdBridgeManager.DEFAULT_OBD_MAC);
+        String savedMac = prefs.getString(KEY_OBD_MAC, ObdBridgeManager.DEFAULT_OBD_MAC);
         obdManager = new ObdBridgeManager(this, savedMac, this::onObdUpdated);
         obdManager.start();
 
@@ -377,6 +390,63 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
 
         // Managed DVR ("Стражи безопасности") autostart + guaranteed auto-minimize on boot & ACC wake!
         triggerManagedDvrAutostart(false);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        applyProvisioningExtras(intent, true);
+    }
+
+    /**
+     * Allows install.ps1 / ADB provisioning to set Wi-Fi ADB, optional Home Wi-Fi static IP, and optional OBD MAC
+     * directly in SharedPreferences without hardcoding personal network/device identifiers in open-source code.
+     */
+    private void applyProvisioningExtras(Intent intent, boolean applyImmediately) {
+        if (intent == null || prefs == null) return;
+        SharedPreferences.Editor ed = prefs.edit();
+        boolean changed = false;
+        Boolean newAdb = null;
+        boolean wifiChanged = false;
+        String newMac = null;
+
+        if (intent.hasExtra("set_wifi_adb")) {
+            newAdb = intent.getBooleanExtra("set_wifi_adb", false);
+            ed.putBoolean(KEY_WIFI_ADB, newAdb);
+            changed = true;
+        }
+        if (intent.hasExtra("set_home_ssid")) {
+            String ssid = intent.getStringExtra("set_home_ssid");
+            ed.putString(KEY_HOME_WIFI_SSID, ssid != null ? ssid.trim() : "");
+            changed = true;
+            wifiChanged = true;
+        }
+        if (intent.hasExtra("set_home_ip")) {
+            String ip = intent.getStringExtra("set_home_ip");
+            ed.putString(KEY_HOME_WIFI_IP, ip != null ? ip.trim() : "");
+            changed = true;
+            wifiChanged = true;
+        }
+        if (intent.hasExtra("set_home_gw")) {
+            String gw = intent.getStringExtra("set_home_gw");
+            ed.putString(KEY_HOME_WIFI_GW, gw != null ? gw.trim() : "");
+            changed = true;
+            wifiChanged = true;
+        }
+        if (intent.hasExtra("set_obd_mac")) {
+            newMac = ObdBridgeManager.sanitizeMac(intent.getStringExtra("set_obd_mac"));
+            ed.putString(KEY_OBD_MAC, newMac);
+            changed = true;
+        }
+        if (changed) {
+            ed.apply();
+        }
+        if (applyImmediately) {
+            if (newAdb != null) applyWifiAdbSettingAsync(newAdb);
+            if (wifiChanged) new Thread(this::ensureHomeWifiStaticIp, "KC97-WifiCfg").start();
+            if (newMac != null && obdManager != null) obdManager.setCustomObdMac(newMac);
+        }
     }
 
     private long lastDvrAutoCycleMs = 0L;
@@ -450,7 +520,7 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
                 new java.io.File("/sdcard/KC97Logs/.nomedia").createNewFile();
             } catch (Throwable ignored) {}
             try {
-                boolean wifiAdb = prefs == null || prefs.getBoolean(KEY_WIFI_ADB, true);
+                boolean wifiAdb = prefs != null && prefs.getBoolean(KEY_WIFI_ADB, false);
                 String adbCmd = wifiAdb
                         ? "setprop persist.adb.tcp.port 5555 2>/dev/null; "
                         : "setprop persist.adb.tcp.port '' 2>/dev/null; ";
@@ -540,40 +610,55 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
     }
 
     /**
-     * Permanently configures static IP 192.168.0.210/24 (gateway 192.168.0.1, DNS 192.168.0.1 + 8.8.8.8)
-     * ONLY for home Wi-Fi SSID "Sofia" (owned by UID 1000 system), leaving mobile hotspots on DHCP!
+     * Optionally pins a user-configured static IPv4 /24 address ONLY on the user's configured Home Wi-Fi SSID
+     * (leaving mobile hotspots on DHCP, and skipping if connected to a same-named SSID on a different subnet).
      */
     private void ensureHomeWifiStaticIp() {
+        if (prefs == null) return;
+        String targetSsid = prefs.getString(KEY_HOME_WIFI_SSID, "").trim();
+        String targetIp = prefs.getString(KEY_HOME_WIFI_IP, "").trim();
+        String targetGw = prefs.getString(KEY_HOME_WIFI_GW, "").trim();
+        if (targetSsid.isEmpty() || targetIp.isEmpty()) return;
+        if (targetGw.isEmpty()) {
+            int lastDot = targetIp.lastIndexOf('.');
+            if (lastDot <= 0) return;
+            targetGw = targetIp.substring(0, lastDot) + ".1";
+        }
+
         try {
+            byte[] gwBytes = java.net.InetAddress.getByName(targetGw).getAddress();
+            if (gwBytes.length != 4) return;
             WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
             if (wm != null) {
-                // Subnet safety check: if currently connected to a "Sofia" network on a different subnet (not 192.168.0.x), do NOT touch it!
                 android.net.DhcpInfo dhcp = wm.getDhcpInfo();
                 android.net.wifi.WifiInfo info = wm.getConnectionInfo();
                 if (info != null && info.getSSID() != null
-                        && "Sofia".equalsIgnoreCase(info.getSSID().replace("\"", "").trim())
+                        && targetSsid.equalsIgnoreCase(info.getSSID().replace("\"", "").trim())
                         && dhcp != null && dhcp.gateway != 0) {
                     int gwA = dhcp.gateway & 0xFF;
                     int gwB = (dhcp.gateway >> 8) & 0xFF;
                     int gwC = (dhcp.gateway >> 16) & 0xFF;
-                    if (gwA != 192 || gwB != 168 || gwC != 0) {
+                    if (gwA != (gwBytes[0] & 0xFF) || gwB != (gwBytes[1] & 0xFF) || gwC != (gwBytes[2] & 0xFF)) {
                         return;
                     }
                 }
                 List<WifiConfiguration> list = wm.getConfiguredNetworks();
                 if (list != null) {
                     for (WifiConfiguration cfg : list) {
-                        if (cfg != null && cfg.SSID != null && "Sofia".equalsIgnoreCase(cfg.SSID.replace("\"", "").trim())) {
+                        if (cfg != null && cfg.SSID != null && targetSsid.equalsIgnoreCase(cfg.SSID.replace("\"", "").trim())) {
                             Object curIpCfg = cfg.getClass().getMethod("getIpConfiguration").invoke(cfg);
-                            if (curIpCfg != null && curIpCfg.toString().contains("STATIC") && curIpCfg.toString().contains("192.168.0.210")) {
+                            if (curIpCfg != null && curIpCfg.toString().contains("STATIC") && curIpCfg.toString().contains(targetIp)) {
                                 return; // Already permanently pinned!
                             }
                         }
                     }
                 }
             }
+            String ssidB64 = android.util.Base64.encodeToString(
+                    targetSsid.getBytes(java.nio.charset.StandardCharsets.UTF_8), android.util.Base64.NO_WRAP);
             String apkPath = getApplicationInfo().sourceDir;
-            String cmd = "CLASSPATH=" + apkPath + " app_process /system/bin com.kc97.carlauncher.MainActivity --pin-static-wifi";
+            String cmd = "CLASSPATH=" + apkPath + " app_process /system/bin com.kc97.carlauncher.MainActivity --pin-static-wifi "
+                    + "'" + ssidB64 + "' '" + targetIp + "' '" + targetGw + "'";
             Process p = Runtime.getRuntime().exec(new String[]{"su", "1000", "sh", "-c", cmd});
             p.waitFor();
         } catch (Throwable e) {
@@ -582,11 +667,20 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
     }
 
     /**
-     * Invoked via `su 1000 app_process` so Binder.getCallingUid() == 1000 (android.uid.system, owner of SSID "Sofia").
+     * Invoked via `su 1000 app_process` so Binder.getCallingUid() == 1000 (android.uid.system, owner of system Wi-Fi configs).
+     * Args: --pin-static-wifi <ssid_base64> <ipv4> <gateway_ipv4>
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
     public static void main(String[] args) {
+        if (args == null || args.length < 4 || !"--pin-static-wifi".equals(args[0])) return;
         try {
+            String targetSsid = new String(
+                    android.util.Base64.decode(args[1], android.util.Base64.DEFAULT),
+                    java.nio.charset.StandardCharsets.UTF_8).trim();
+            String targetIpStr = args[2].trim();
+            String targetGwStr = args[3].trim();
+            if (targetSsid.isEmpty() || targetIpStr.isEmpty() || targetGwStr.isEmpty()) return;
+
             android.os.IBinder b = (android.os.IBinder) Class.forName("android.os.ServiceManager")
                     .getMethod("getService", String.class).invoke(null, "wifi");
             if (b == null) return;
@@ -608,11 +702,11 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
 
             for (WifiConfiguration cfg : configs) {
                 if (cfg == null || cfg.SSID == null) continue;
-                if (!"Sofia".equalsIgnoreCase(cfg.SSID.replace("\"", "").trim())) continue;
+                if (!targetSsid.equalsIgnoreCase(cfg.SSID.replace("\"", "").trim())) continue;
 
-                java.net.InetAddress ip = java.net.InetAddress.getByName("192.168.0.210");
-                java.net.InetAddress gw = java.net.InetAddress.getByName("192.168.0.1");
-                java.net.InetAddress dns1 = java.net.InetAddress.getByName("192.168.0.1");
+                java.net.InetAddress ip = java.net.InetAddress.getByName(targetIpStr);
+                java.net.InetAddress gw = java.net.InetAddress.getByName(targetGwStr);
+                java.net.InetAddress dns1 = java.net.InetAddress.getByName(targetGwStr);
                 java.net.InetAddress dns2 = java.net.InetAddress.getByName("8.8.8.8");
 
                 Class<?> linkAddrCls = Class.forName("android.net.LinkAddress");
@@ -652,7 +746,7 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
                         break;
                     }
                 }
-                Log.i("KC97_WIFI", "UID 1000 pinned static IP 192.168.0.210 for Sofia -> netId=" + res);
+                Log.i("KC97_WIFI", "UID 1000 pinned static IP " + targetIpStr + " -> netId=" + res);
                 return;
             }
         } catch (Throwable e) {
@@ -1840,27 +1934,32 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         if (locationManager == null) return;
         try {
             if (!locationUpdatesRegistered) {
-                if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                    locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, this);
-                }
-                if (gnssCallback == null) {
-                    gnssCallback = new GnssStatus.Callback() {
-                        @Override
-                        public void onSatelliteStatusChanged(GnssStatus status) {
-                            int used = 0;
-                            int total = status.getSatelliteCount();
-                            for (int i = 0; i < total; i++) {
-                                if (status.usedInFix(i)) used++;
-                            }
-                            satUsedCount = used > 0 ? used : total;
-                            if (activityResumed) {
-                                handler.post(() -> updateTripUi());
-                            }
-                        }
-                    };
-                }
-                locationManager.registerGnssStatusCallback(gnssCallback);
+                // Subscribe unconditionally (even if GPS is currently disabled in Settings) so fixes & onProviderEnabled
+                // arrive immediately as soon as the user turns Location ON!
+                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, this);
                 locationUpdatesRegistered = true;
+            }
+            if (!gnssCallbackRegistered) {
+                try {
+                    if (gnssCallback == null) {
+                        gnssCallback = new GnssStatus.Callback() {
+                            @Override
+                            public void onSatelliteStatusChanged(GnssStatus status) {
+                                int used = 0;
+                                int total = status.getSatelliteCount();
+                                for (int i = 0; i < total; i++) {
+                                    if (status.usedInFix(i)) used++;
+                                }
+                                satUsedCount = used > 0 ? used : total;
+                                if (activityResumed) {
+                                    handler.post(() -> updateTripUi());
+                                }
+                            }
+                        };
+                    }
+                    locationManager.registerGnssStatusCallback(gnssCallback);
+                    gnssCallbackRegistered = true;
+                } catch (Throwable ignored) {}
             }
 
             if (mapView != null && !mapView.hasFix()) {
@@ -1878,17 +1977,22 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
                     }
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {
+            locationUpdatesRegistered = false;
+        }
     }
 
     private void stopLocationUpdates() {
-        if (locationManager != null && locationUpdatesRegistered) {
-            try { locationManager.removeUpdates(this); } catch (Throwable ignored) {}
-            if (gnssCallback != null) {
+        if (locationManager != null) {
+            if (locationUpdatesRegistered) {
+                try { locationManager.removeUpdates(this); } catch (Throwable ignored) {}
+            }
+            if (gnssCallbackRegistered && gnssCallback != null) {
                 try { locationManager.unregisterGnssStatusCallback(gnssCallback); } catch (Throwable ignored) {}
             }
         }
         locationUpdatesRegistered = false;
+        gnssCallbackRegistered = false;
         lastGpsFixElapsedMs = 0L;
         lastFilteredGpsSpeedKmh = 0;
         gpsMoveStreak = 0;
@@ -2060,8 +2164,23 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
     }
 
     @Override public void onStatusChanged(String provider, int status, Bundle extras) {}
-    @Override public void onProviderEnabled(String provider) {}
-    @Override public void onProviderDisabled(String provider) {}
+
+    @Override
+    public void onProviderEnabled(String provider) {
+        if (LocationManager.GPS_PROVIDER.equals(provider)) {
+            locationUpdatesRegistered = false;
+            startLocationUpdates();
+            recomputeUnifiedSpeedAndWatchdog();
+        }
+    }
+
+    @Override
+    public void onProviderDisabled(String provider) {
+        if (LocationManager.GPS_PROVIDER.equals(provider)) {
+            lastGpsFixElapsedMs = 0L;
+            recomputeUnifiedSpeedAndWatchdog();
+        }
+    }
     @Override public void onMediaUpdated() { refreshMediaUi(); }
 
     @Override
@@ -2132,7 +2251,13 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         boolean autoDvr = prefs == null || prefs.getBoolean(KEY_AUTO_DVR, true);
         boolean carOnRight = prefs == null || prefs.getBoolean(KEY_RHD_SWAP, true);
         boolean coolCpu = prefs == null || prefs.getBoolean(KEY_COOL_CPU, true);
-        boolean wifiAdb = prefs == null || prefs.getBoolean(KEY_WIFI_ADB, true);
+        boolean wifiAdb = prefs != null && prefs.getBoolean(KEY_WIFI_ADB, false);
+        String homeSsid = prefs != null ? prefs.getString(KEY_HOME_WIFI_SSID, "").trim() : "";
+        String homeIp = prefs != null ? prefs.getString(KEY_HOME_WIFI_IP, "").trim() : "";
+        String savedMac = prefs != null ? prefs.getString(KEY_OBD_MAC, "").trim() : "";
+        String liveMac = obdManager.getObdMac();
+        String macLabel = !savedMac.isEmpty() ? savedMac : (!liveMac.isEmpty() ? ("Авто (" + liveMac + ")") : "Авто (из Bluetooth)");
+        String wifiLabel = (!homeSsid.isEmpty() && !homeIp.isEmpty()) ? (homeSsid + " → " + homeIp) : "DHCP (авто)";
         final int trimPct = obdManager.getFuelTrimPct();
         final String[] items = {
                 "↔ Руль: " + (carOnRight ? "ПРАВЫЙ (Машина справа, Карта слева)" : "ЛЕВЫЙ (Машина слева, Карта справа)"),
@@ -2145,6 +2270,8 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
                 "⛽ Калибровка по заправке «до полного»",
                 "🔧 Открыть Car Scanner (127.0.0.1:35000)",
                 "🔑 Wi-Fi ADB (порт 5555): " + (wifiAdb ? "ВКЛ" : "ВЫКЛ"),
+                "📶 Домашний Wi-Fi IP: " + wifiLabel,
+                "🔵 OBD адаптер MAC: " + macLabel,
                 "Объём двигателя: 1.5 л",
                 "Объём двигателя: 1.6 л",
                 "Объём двигателя: 1.8 л",
@@ -2202,8 +2329,12 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
                         Toast.makeText(this, nextAdb
                                 ? "🔑 Wi-Fi ADB (порт 5555) ВКЛ"
                                 : "🔒 Wi-Fi ADB отключён", Toast.LENGTH_SHORT).show();
+                    } else if (which == 10) {
+                        showHomeWifiStaticIpDialog();
+                    } else if (which == 11) {
+                        showObdMacConfigDialog();
                     } else {
-                        int vIdx = which - 10;
+                        int vIdx = which - 12;
                         if (vIdx >= 0 && vIdx < vols.length) {
                             obdManager.setEngineVolL(vols[vIdx]);
                             Toast.makeText(this, String.format(Locale.US, "Установлен объём %.1f л", vols[vIdx]), Toast.LENGTH_SHORT).show();
@@ -2211,6 +2342,104 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
                     }
                 })
                 .setNegativeButton("Закрыть", null)
+                .show();
+    }
+
+    private void showHomeWifiStaticIpDialog() {
+        if (prefs == null) return;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(12), dp(18), dp(6));
+
+        final EditText etSsid = new EditText(this);
+        etSsid.setHint("Имя домашнего Wi-Fi (SSID)");
+        etSsid.setSingleLine(true);
+        etSsid.setTextColor(Color.WHITE);
+        etSsid.setHintTextColor(Color.parseColor("#94A3B8"));
+        etSsid.setText(prefs.getString(KEY_HOME_WIFI_SSID, ""));
+        box.addView(etSsid);
+
+        final EditText etIp = new EditText(this);
+        etIp.setHint("Статический IPv4 (например 192.168.1.50)");
+        etIp.setSingleLine(true);
+        etIp.setTextColor(Color.WHITE);
+        etIp.setHintTextColor(Color.parseColor("#94A3B8"));
+        etIp.setText(prefs.getString(KEY_HOME_WIFI_IP, ""));
+        box.addView(etIp);
+
+        final EditText etGw = new EditText(this);
+        etGw.setHint("Шлюз роутера (пусто = .1 автоматически)");
+        etGw.setSingleLine(true);
+        etGw.setTextColor(Color.WHITE);
+        etGw.setHintTextColor(Color.parseColor("#94A3B8"));
+        etGw.setText(prefs.getString(KEY_HOME_WIFI_GW, ""));
+        box.addView(etGw);
+
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("📶 Статический IP домашнего Wi-Fi")
+                .setMessage("Привязывает постоянный IP только к указанной домашней сети (раздача с телефона остаётся на DHCP).")
+                .setView(box)
+                .setPositiveButton("Сохранить", (d, w) -> {
+                    String ssid = etSsid.getText().toString().trim();
+                    String ip = etIp.getText().toString().trim();
+                    String gw = etGw.getText().toString().trim();
+                    prefs.edit()
+                            .putString(KEY_HOME_WIFI_SSID, ssid)
+                            .putString(KEY_HOME_WIFI_IP, ip)
+                            .putString(KEY_HOME_WIFI_GW, gw)
+                            .apply();
+                    if (!ssid.isEmpty() && !ip.isEmpty()) {
+                        new Thread(this::ensureHomeWifiStaticIp, "KC97-WifiCfg").start();
+                        Toast.makeText(this, "Сохранено: " + ssid + " → " + ip, Toast.LENGTH_SHORT).show();
+                    } else {
+                        Toast.makeText(this, "Автопривязка статического IP отключена", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNeutralButton("Очистить", (d, w) -> {
+                    prefs.edit()
+                            .remove(KEY_HOME_WIFI_SSID)
+                            .remove(KEY_HOME_WIFI_IP)
+                            .remove(KEY_HOME_WIFI_GW)
+                            .apply();
+                    Toast.makeText(this, "Настройки статического IP очищены", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void showObdMacConfigDialog() {
+        if (prefs == null || obdManager == null) return;
+        final EditText input = new EditText(this);
+        input.setHint("12 HEX-символов (пусто = авто из Bluetooth)");
+        input.setSingleLine(true);
+        input.setTextColor(Color.WHITE);
+        input.setHintTextColor(Color.parseColor("#94A3B8"));
+        input.setPadding(dp(16), dp(12), dp(16), dp(12));
+        input.setText(prefs.getString(KEY_OBD_MAC, ""));
+
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("🔵 MAC-адрес адаптера OBD-II")
+                .setMessage("Оставьте пустым для автоматического поиска сопряжённого адаптера OBDII/ELM327 в /data/goc/bt_conf.ini, либо укажите MAC вручную.")
+                .setView(input)
+                .setPositiveButton("Сохранить", (d, w) -> {
+                    String raw = input.getText().toString().trim();
+                    String clean = ObdBridgeManager.sanitizeMac(raw);
+                    if (!raw.isEmpty() && clean.isEmpty()) {
+                        Toast.makeText(this, "Введите 12 HEX-символов (например AABBCCDDEEFF)", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    prefs.edit().putString(KEY_OBD_MAC, clean).apply();
+                    obdManager.setCustomObdMac(clean);
+                    Toast.makeText(this, clean.isEmpty()
+                            ? "Включён автопоиск OBD-II из Bluetooth"
+                            : ("Установлен MAC: " + clean), Toast.LENGTH_SHORT).show();
+                })
+                .setNeutralButton("Автопоиск", (d, w) -> {
+                    prefs.edit().remove(KEY_OBD_MAC).apply();
+                    obdManager.setCustomObdMac("");
+                    Toast.makeText(this, "Включён автопоиск OBD-II из Bluetooth", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("Отмена", null)
                 .show();
     }
 
@@ -2335,10 +2564,13 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
                     d, lastHeadlampOn, lastHandbrakeOn, lastCpuTempC);
         }
 
-        // Always display persistent saved average consumption & distance
-        String avgStr = d.avgL100 > 0.05 ? String.format(Locale.US, "%.1f", d.avgL100) : "—";
+        // Always display persistent saved average consumption & distance; mark GPS-only unverified fuel estimate with "≈"!
+        boolean hasUnverifiedGpsFuel = d.usingGpsFuelFallback
+                || (d.gpsEstimatedLiters > 0.05 && (d.totalLiters <= 0.0 || (d.gpsEstimatedLiters / d.totalLiters) >= 0.02));
+        String approx = hasUnverifiedGpsFuel ? "≈" : "";
+        String avgStr = d.avgL100 > 0.05 ? (approx + String.format(Locale.US, "%.1f", d.avgL100)) : "—";
         tvFuelAvg.setText("Ср: " + avgStr + " л/100");
-        tvFuelDist.setText(String.format(Locale.US, "%.1f км (%.1f л)", d.totalKm, d.totalLiters));
+        tvFuelDist.setText(String.format(Locale.US, "%.1f км (%s%.1f л)", d.totalKm, approx, d.totalLiters));
 
         if (d.bridgeBusy) {
             tvObdBadge.setText("● OBD");
@@ -2395,7 +2627,11 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
                 tvFuelInstant.setTextColor(Color.parseColor("#F8FAFC"));
             } else {
                 updateCoolantBadge(-999, false);
-                tvFuelInstant.setText("Тек: —");
+                if (d.usingGpsFuelFallback && currentSpeedKmh >= 6) {
+                    tvFuelInstant.setText(String.format(Locale.US, "Тек: ≈%.1f л/100", d.gpsFallbackRateL100));
+                } else {
+                    tvFuelInstant.setText("Тек: —");
+                }
                 tvFuelInstant.setTextColor(Color.parseColor("#94A3B8"));
             }
         } else {
@@ -2403,8 +2639,13 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
             tvVoltage.setTextColor(Color.parseColor("#64748B"));
             tvVoltage.setBackground(makeCardDrawable("#151D2B", "#26344B", 10));
             updateCoolantBadge(-999, false);
-            tvFuelInstant.setText("Тек: —");
-            tvFuelInstant.setTextColor(Color.parseColor("#64748B"));
+            if (d.usingGpsFuelFallback && currentSpeedKmh >= 6) {
+                tvFuelInstant.setText(String.format(Locale.US, "Тек: ≈%.1f л/100", d.gpsFallbackRateL100));
+                tvFuelInstant.setTextColor(Color.parseColor("#94A3B8"));
+            } else {
+                tvFuelInstant.setText("Тек: —");
+                tvFuelInstant.setTextColor(Color.parseColor("#64748B"));
+            }
         }
     }
 

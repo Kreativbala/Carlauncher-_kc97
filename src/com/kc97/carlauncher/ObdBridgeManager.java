@@ -36,9 +36,10 @@ public class ObdBridgeManager {
     private static final String KEY_TOTAL_LITERS = "total_liters";
     private static final String KEY_CALIB_KM = "calib_km";
     private static final String KEY_CALIB_LITERS = "calib_liters";
+    private static final String KEY_GPS_EST_LITERS = "gps_est_liters";
     private static final String KEY_ENGINE_VOL = "engine_vol_l";
 
-    public static final String DEFAULT_OBD_MAC = "001DA50821EB";
+    public static final String DEFAULT_OBD_MAC = "";
     public static final int TCP_BRIDGE_PORT = 35000;
     private static final String KEY_FUEL_TRIM_PCT = "fuel_trim_pct";
     private static final String KEY_V31_MIGRATED = "v31_ve_migrated";
@@ -84,6 +85,9 @@ public class ObdBridgeManager {
         public long lastSpeedMs = 0L;       // elapsedRealtime of last valid 010D speed sample
         public double calibKm = 0.0;        // distance since last reset or last pump calibration
         public double calibLiters = 0.0;    // modeled fuel since last reset or last pump calibration
+        public double gpsEstimatedLiters = 0.0; // fuel estimated purely from GPS while OBD/ECU was offline
+        public boolean usingGpsFuelFallback = false;
+        public float gpsFallbackRateL100 = 8.8f;
     }
 
     public interface ObdListener {
@@ -97,6 +101,7 @@ public class ObdBridgeManager {
     private final SharedPreferences prefs;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private volatile String obdMac;
+    private volatile String manualMacOverride;
     private volatile ObdListener listener;
     private volatile boolean running = false;
     private volatile boolean sleeping = false;
@@ -125,12 +130,15 @@ public class ObdBridgeManager {
 
     public ObdBridgeManager(Context ctx, String mac, ObdListener listener) {
         this.prefs = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        this.obdMac = (mac != null && mac.length() == 12) ? mac.toUpperCase(Locale.US) : DEFAULT_OBD_MAC;
+        String cleanMac = sanitizeMac(mac);
+        this.manualMacOverride = cleanMac;
+        this.obdMac = cleanMac;
         this.listener = listener;
 
         synchronized (statsLock) {
             latest.totalKm = Double.longBitsToDouble(prefs.getLong(KEY_TOTAL_KM, Double.doubleToRawLongBits(0.0)));
             latest.totalLiters = Double.longBitsToDouble(prefs.getLong(KEY_TOTAL_LITERS, Double.doubleToRawLongBits(0.0)));
+            latest.gpsEstimatedLiters = Double.longBitsToDouble(prefs.getLong(KEY_GPS_EST_LITERS, Double.doubleToRawLongBits(0.0)));
             if (!prefs.getBoolean(KEY_V31_MIGRATED, false)) {
                 if (latest.totalLiters > 0.05) {
                     // One-time rescale (-15.1%) of pre-v3.1 flat-0.78 liters to match K20A VE(MAP) curve
@@ -156,6 +164,29 @@ public class ObdBridgeManager {
             }
             recomputeAvgLocked();
         }
+        refreshObdMacFromBtConf();
+    }
+
+    public static String sanitizeMac(String raw) {
+        if (raw == null) return "";
+        String hex = raw.replaceAll("[^0-9A-Fa-f]", "").toUpperCase(Locale.US);
+        return hex.length() == 12 ? hex : "";
+    }
+
+    public String getObdMac() {
+        return obdMac != null ? obdMac : "";
+    }
+
+    public void setCustomObdMac(String rawMac) {
+        String clean = sanitizeMac(rawMac);
+        manualMacOverride = clean;
+        if (!clean.isEmpty()) {
+            obdMac = clean;
+        } else {
+            obdMac = "";
+            refreshObdMacFromBtConf();
+        }
+        forceReconnect();
     }
 
     private static int clampTrim(int pct) {
@@ -209,14 +240,21 @@ public class ObdBridgeManager {
                 && exactSpeedKmh >= 6.0f && accuracyM < 20f
                 && deltaMeters >= 1.8 && deltaMeters <= 120.0) {
             double dKm = deltaMeters / 1000.0;
-            double dLit = dKm * 0.088 * (1.0 + fuelTrimPct / 100.0);
             synchronized (statsLock) {
+                double rateL100 = (latest.totalKm >= 20.0 && latest.avgL100 >= 4.5 && latest.avgL100 <= 25.0)
+                        ? latest.avgL100
+                        : (8.8 * (1.0 + fuelTrimPct / 100.0));
+                double dLit = dKm * (rateL100 / 100.0);
                 latest.totalKm += dKm;
                 latest.totalLiters += dLit;
                 latest.calibKm += dKm;
                 latest.calibLiters += dLit;
+                latest.gpsEstimatedLiters += dLit;
+                latest.usingGpsFuelFallback = true;
+                latest.gpsFallbackRateL100 = (float) rateL100;
                 recomputeAvgLocked();
             }
+            notifyListener();
         }
     }
 
@@ -238,6 +276,8 @@ public class ObdBridgeManager {
             latest.totalLiters = Math.max(0.0, latest.totalLiters + (actualLiters - computed));
             latest.calibKm = 0.0;
             latest.calibLiters = 0.0;
+            latest.gpsEstimatedLiters = 0.0;
+            latest.usingGpsFuelFallback = false;
             recomputeAvgLocked();
         }
         persistStatsNow();
@@ -302,6 +342,8 @@ public class ObdBridgeManager {
             latest.totalLiters = 0.0;
             latest.calibKm = 0.0;
             latest.calibLiters = 0.0;
+            latest.gpsEstimatedLiters = 0.0;
+            latest.usingGpsFuelFallback = false;
             latest.avgL100 = 0.0;
         }
         persistStatsNow();
@@ -309,18 +351,20 @@ public class ObdBridgeManager {
     }
 
     public void persistStatsNow() {
-        double km, lit, cKm, cLit;
+        double km, lit, cKm, cLit, gLit;
         synchronized (statsLock) {
             km = latest.totalKm;
             lit = latest.totalLiters;
             cKm = latest.calibKm;
             cLit = latest.calibLiters;
+            gLit = latest.gpsEstimatedLiters;
         }
         prefs.edit()
                 .putLong(KEY_TOTAL_KM, Double.doubleToRawLongBits(km))
                 .putLong(KEY_TOTAL_LITERS, Double.doubleToRawLongBits(lit))
                 .putLong(KEY_CALIB_KM, Double.doubleToRawLongBits(cKm))
                 .putLong(KEY_CALIB_LITERS, Double.doubleToRawLongBits(cLit))
+                .putLong(KEY_GPS_EST_LITERS, Double.doubleToRawLongBits(gLit))
                 .apply();
         lastPersistMs = SystemClock.elapsedRealtime();
     }
@@ -421,6 +465,10 @@ public class ObdBridgeManager {
      * so even re-pairing or swapping OBD adapters works automatically without manual config!
      */
     private void refreshObdMacFromBtConf() {
+        if (manualMacOverride != null && manualMacOverride.length() == 12) {
+            obdMac = manualMacOverride;
+            return;
+        }
         java.io.BufferedReader br = null;
         try {
             java.io.File f = new java.io.File("/data/goc/bt_conf.ini");
@@ -543,6 +591,9 @@ public class ObdBridgeManager {
         synchronized (sppConnectGate) {
             refreshObdMacFromBtConf();
             String targetMac = obdMac;
+            if (targetMac == null || targetMac.length() != 12) {
+                throw new Exception("OBDII MAC not paired in bt_conf.ini or configured in settings");
+            }
             LocalSocket sock = new LocalSocket();
             sock.connect(new LocalSocketAddress("/dev/socket/goc_spp", LocalSocketAddress.Namespace.FILESYSTEM));
             sock.setSoTimeout(1800);
@@ -820,6 +871,7 @@ public class ObdBridgeManager {
                                 latest.totalKm += dKm;
                                 latest.calibLiters += dLiters;
                                 latest.calibKm += dKm;
+                                latest.usingGpsFuelFallback = false;
                                 recomputeAvgLocked();
                             }
                             if (nowMs - lastPersistMs >= 15_000L) {

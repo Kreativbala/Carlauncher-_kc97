@@ -202,20 +202,25 @@ public class SpeedCameraManager {
 
     public void reloadCameras() {
         List<SpeedCamera> sdList = new ArrayList<>();
+        long sdEpoch = 0L;
         if (mainDbFile.exists() && mainDbFile.length() > 40) {
-            parseFileInto(mainDbFile, sdList, 0);
+            sdEpoch = parseFileInto(mainDbFile, sdList, 0);
+            if (sdEpoch <= 0L) sdEpoch = mainDbFile.lastModified() / 1000L;
         }
         List<SpeedCamera> assetList = new ArrayList<>();
+        long assetEpoch = 0L;
         if (ctx != null) {
             try (InputStream is = ctx.getAssets().open("speedcam_kg.txt")) {
-                parseStreamInto(is, assetList, 0);
+                assetEpoch = parseStreamInto(is, assetList, 0);
             } catch (Throwable e) {
                 Log.w(TAG, "Asset speedcam_kg.txt missing: " + e.getMessage());
             }
         }
-        boolean hasGitHubSync = prefs != null && prefs.getBoolean("github_synced_v33", false);
         List<SpeedCamera> loaded = new ArrayList<>();
-        if (!sdList.isEmpty() && (hasGitHubSync || sdList.size() >= assetList.size())) {
+        // Always select whichever camera database has the fresher # DB_EPOCH timestamp header!
+        boolean useSd = !sdList.isEmpty() && (assetList.isEmpty()
+                || (sdEpoch > 0L && assetEpoch > 0L ? sdEpoch > assetEpoch : sdList.size() > assetList.size()));
+        if (useSd) {
             loaded.addAll(sdList);
         } else {
             loaded.addAll(assetList);
@@ -230,24 +235,36 @@ public class SpeedCameraManager {
             parseFileInto(userDbFile, loaded, 200000);
         }
         cameras = Collections.unmodifiableList(loaded);
-        Log.i(TAG, "Loaded total speed cameras: " + cameras.size());
+        Log.i(TAG, "Loaded total speed cameras: " + cameras.size() + " (source=" + (useSd ? "sdcard" : "apk") + ")");
     }
 
-    private void parseFileInto(File file, List<SpeedCamera> out, int idOffset) {
+    private long parseFileInto(File file, List<SpeedCamera> out, int idOffset) {
         try (InputStream is = new FileInputStream(file)) {
-            parseStreamInto(is, out, idOffset);
+            return parseStreamInto(is, out, idOffset);
         } catch (Throwable e) {
             Log.w(TAG, "Failed reading " + file.getName() + ": " + e.getMessage());
+            return 0L;
         }
     }
 
-    private void parseStreamInto(InputStream is, List<SpeedCamera> out, int idOffset) throws Exception {
+    private long parseStreamInto(InputStream is, List<SpeedCamera> out, int idOffset) throws Exception {
         BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
         String line;
         int seq = 1;
+        long dbEpoch = 0L;
         while ((line = br.readLine()) != null) {
             line = line.trim();
-            if (line.isEmpty() || line.startsWith("#") || line.startsWith("IDX") || line.startsWith("X,")) continue;
+            if (line.isEmpty()) continue;
+            if (line.startsWith("#")) {
+                int epIdx = line.indexOf("DB_EPOCH:");
+                if (epIdx >= 0) {
+                    try {
+                        dbEpoch = Long.parseLong(line.substring(epIdx + 9).trim().split("\\s+")[0]);
+                    } catch (Throwable ignored) {}
+                }
+                continue;
+            }
+            if (line.startsWith("IDX") || line.startsWith("X,")) continue;
             String[] parts = line.split(",");
             try {
                 int id, type, speed, dirType, dir;
@@ -292,6 +309,7 @@ public class SpeedCameraManager {
                 seq++;
             } catch (Throwable ignored) {}
         }
+        return dbEpoch;
     }
 
     public boolean addUserCamera(double lat, double lon, int speedLimit, int dirType, int directionDeg) {
@@ -386,13 +404,15 @@ public class SpeedCameraManager {
             if (dist > 420.0 || dist >= bestDist) continue;
 
             if (moving) {
-                // Camera MUST be ahead of the car's front bumper (within +-55 deg) AND inside our road corridor
-                // (prevents 420m wide cone from picking up cameras on parallel city streets 180-250m to the left/right!)
+                // Camera MUST be ahead of the car's front bumper (within +-55 deg) AND inside our dynamic road corridor:
+                // - Narrow in city (<60 km/h: 45-75m) so parallel city streets 180-250m away never trigger;
+                // - Expands quadratically with distance & highway speed (d^2 / 2R curve geometry: up to 190m at 90 km/h @ 420m)
+                //   so highway cameras on R=500m curves are detected at full 420m instead of 275m!
                 double brgToCam = bearingDeg(carLat, carLon, c.lat, c.lon);
                 double offBow = angleDiff(carBearing, brgToCam);
                 if (offBow > 55.0) continue;
                 double crossTrackM = dist * Math.sin(Math.toRadians(offBow));
-                double maxCorridorHalfWidthM = (c.dirType == 0) ? 58.0 : 85.0;
+                double maxCorridorHalfWidthM = computeDynamicCorridorHalfWidthM(c.dirType, dist, speedKmh);
                 if (crossTrackM > maxCorridorHalfWidthM) continue;
 
                 // Respect camera direction so opposite-lane & cross-street cameras don't trigger!
@@ -436,6 +456,19 @@ public class SpeedCameraManager {
             }
         }
         return new CameraAlert(bestCam, (int) Math.round(bestDist), overspeed);
+    }
+
+    public static double computeDynamicCorridorHalfWidthM(int dirType, double distMeters, int speedKmh) {
+        double distNorm = Math.max(0.0, Math.min(1.0, distMeters / 420.0));
+        if (dirType == 0) {
+            // Urban omnidirectional intersection cameras: strict street corridor (45m near -> 62m at 420m; +up to 35m above 75 km/h)
+            double hwyExtra = speedKmh > 75 ? Math.min(35.0, (speedKmh - 75) * 1.4) : 0.0;
+            return 45.0 + 17.0 * distNorm + hwyExtra * distNorm * distNorm;
+        }
+        // Directional cameras: narrow in city (<=60 km/h -> 40..75m), widening quadratically with speed & distance
+        // (at 90 km/h & 420m -> 190m lateral allowance, matching R>=470m curve chord offset d^2/(2R) = 176m!)
+        double hwyFactor = Math.max(0.0, Math.min(1.0, (speedKmh - 60.0) / 30.0));
+        return 40.0 + (35.0 + 115.0 * hwyFactor) * distNorm * distNorm;
     }
 
     private static boolean isStricterLimit(int candidateLimit, int referenceLimit) {

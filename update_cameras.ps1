@@ -26,9 +26,12 @@ if (-not (Test-Path $InputFile)) {
     throw "Файл не найден: $InputFile"
 }
 
+$epoch = [int][double]::Parse((Get-Date -UFormat %s))
+$isoDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 $rawLines = Get-Content -Path $InputFile -Encoding UTF8
 $outLines = New-Object System.Collections.Generic.List[string]
 $outLines.Add("# KC97 Cockpit SpeedCam Database (Kyrgyzstan / Navitel format)")
+$outLines.Add("# DB_EPOCH: $epoch ($isoDate)")
 $outLines.Add("# Format: IDX,X(lon),Y(lat),TYPE,SPEED,DIRTYPE,DIRECTION")
 $outLines.Add("IDX,X,Y,TYPE,SPEED,DIRTYPE,DIRECTION")
 
@@ -68,7 +71,11 @@ foreach ($raw in $rawLines) {
             $skippedSigns++
             continue
         }
-        if ($speed -le 0 -or $speed -gt 150) { $speed = 60 }
+        if ($speed -eq 0 -and ($type -eq 2 -or $type -eq 3)) {
+            $speed = 0
+        } elseif ($speed -le 0 -or $speed -gt 150) {
+            $speed = 60
+        }
         if ($dir -lt 0) { $dir = 0; $dirType = 0 }
 
         $formatted = [string]::Format(

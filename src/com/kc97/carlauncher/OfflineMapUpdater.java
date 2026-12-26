@@ -1,6 +1,8 @@
 package com.kc97.carlauncher;
 
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
@@ -160,13 +162,12 @@ public class OfflineMapUpdater {
                 is.close();
                 byte[] bytes = baos.toByteArray();
                 if (bytes.length > 100) {
-                    File out = new File(cacheDir, z + "/" + x + "/" + y + ".png");
-                    File parent = out.getParentFile();
-                    if (parent != null && !parent.exists()) parent.mkdirs();
-                    try (FileOutputStream fos = new FileOutputStream(out)) {
-                        fos.write(bytes);
+                    Bitmap decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                    if (decoded != null) {
+                        File out = new File(cacheDir, z + "/" + x + "/" + y + ".png");
+                        NativeMapView.writeFileAtomically(out, bytes);
+                        return true;
                     }
-                    return true;
                 }
             }
         } catch (Throwable ignored) {

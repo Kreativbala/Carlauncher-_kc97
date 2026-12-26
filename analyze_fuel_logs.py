@@ -10,7 +10,7 @@ and re-computes the same logs with the v3.1 VE(MAP,RPM) curve so you can see how
 the old flat VE=0.78 over-estimated.
 
 Usage:
-  python analyze_fuel_logs.py --pull                       # adb pull /sdcard/KC97Logs from 192.168.0.210:5555
+  python analyze_fuel_logs.py --pull --ip <HEAD_UNIT_IP>:5555   # adb pull /sdcard/KC97Logs from head unit
   python analyze_fuel_logs.py --dir .\\KC97Logs            # analyze an already-downloaded folder
   python analyze_fuel_logs.py --dir .\\KC97Logs --pump-liters 8.9 --since "2026-11-01"
         # compares computed liters with real pump liters -> suggested trim % for the OBD menu
@@ -157,7 +157,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dir", default="KC97Logs", help="folder with trip_*.csv")
     ap.add_argument("--pull", action="store_true", help="adb pull /sdcard/KC97Logs first")
-    ap.add_argument("--ip", default="192.168.0.210:5555")
+    ap.add_argument("--ip", default=os.environ.get("KC97_ADB_TARGET", ""), help="head unit ADB host:port for --pull")
     ap.add_argument("--vol", type=float, default=2.0, help="engine displacement, L")
     ap.add_argument("--assume-iat", type=float, default=15.0, help="IAT for old logs without iat_c, C")
     ap.add_argument("--since", help="only rows after YYYY-MM-DD[ HH:MM]")
@@ -165,6 +165,8 @@ def main():
     a = ap.parse_args()
 
     if a.pull:
+        if not a.ip:
+            sys.exit("Pass --ip <HEAD_UNIT_IP>:5555 (or set KC97_ADB_TARGET) when using --pull")
         pull_logs(a.ip, a.dir)
 
     since = None

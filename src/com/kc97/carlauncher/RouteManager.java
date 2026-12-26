@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Lightweight routing & geocoding manager for KC97 Cockpit v2.0.
@@ -65,6 +66,10 @@ public class RouteManager {
         void onRouteReady(ActiveRoute route, String message);
     }
 
+    public interface RouteChangeListener {
+        void onRouteChanged(ActiveRoute route);
+    }
+
     public interface SearchCallback {
         void onResults(List<Place> results, String error);
     }
@@ -104,7 +109,10 @@ public class RouteManager {
     private final SharedPreferences prefs;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final File routeFile;
+    private final AtomicInteger routeGen = new AtomicInteger(0);
     private volatile ActiveRoute activeRoute;
+    private volatile boolean rerouteInFlight = false;
+    private volatile RouteChangeListener routeChangeListener;
 
     public RouteManager(Context ctx) {
         this.prefs = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
@@ -113,6 +121,20 @@ public class RouteManager {
         File dir = (ext.exists() && ext.canWrite()) ? ext : ctx.getFilesDir();
         this.routeFile = new File(dir, "active_route.txt");
         loadPersistedRoute();
+    }
+
+    public void setRouteChangeListener(RouteChangeListener listener) {
+        this.routeChangeListener = listener;
+    }
+
+    private void notifyRouteChanged(final ActiveRoute route) {
+        final RouteChangeListener l = routeChangeListener;
+        if (l == null) return;
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            l.onRouteChanged(route);
+        } else {
+            mainHandler.post(() -> l.onRouteChanged(route));
+        }
     }
 
     public ActiveRoute getActiveRoute() {
@@ -138,35 +160,77 @@ public class RouteManager {
     }
 
     public void clearRoute() {
+        routeGen.incrementAndGet();
+        rerouteInFlight = false;
         activeRoute = null;
         try { if (routeFile.exists()) routeFile.delete(); } catch (Throwable ignored) {}
+        notifyRouteChanged(null);
     }
 
     private long lastAutoRerouteMs = 0L;
 
     /**
-     * Recomputes remaining distance & proportional ETA along the active route as the car moves,
-     * and automatically triggers a background reroute if the car deviates > 260m off-course.
+     * Exact point-to-segment distance in local equirectangular meters:
+     * out[0] = perpendicular/clamped distance from car to segment AB (meters),
+     * out[1] = remaining distance along segment from closest projection point to B (meters).
+     */
+    public static void pointToSegmentMeters(double carLat, double carLon,
+                                            double latA, double lonA,
+                                            double latB, double lonB,
+                                            double[] out) {
+        double cosLat = Math.cos(Math.toRadians(carLat));
+        double ax = (lonA - carLon) * 111320.0 * cosLat;
+        double ay = (latA - carLat) * 110540.0;
+        double bx = (lonB - carLon) * 111320.0 * cosLat;
+        double by = (latB - carLat) * 110540.0;
+        double dx = bx - ax;
+        double dy = by - ay;
+        double lenSq = dx * dx + dy * dy;
+        double t = (lenSq > 1e-6) ? Math.max(0.0, Math.min(1.0, -(ax * dx + ay * dy) / lenSq)) : 0.0;
+        double px = ax + t * dx;
+        double py = ay + t * dy;
+        out[0] = Math.hypot(px, py);
+        out[1] = Math.hypot(bx - px, by - py);
+    }
+
+    /**
+     * Recomputes remaining distance & proportional ETA along the active route using true point-to-segment
+     * projection (immune to polyline decimation spacing!), and triggers OSRM-only auto-reroute on real >260m off-course.
      */
     public void updateProgress(double carLat, double carLon) {
         ActiveRoute r = activeRoute;
         if (r == null || r.points.isEmpty()) return;
-        int bestIdx = 0;
-        double bestDist = Double.MAX_VALUE;
-        for (int i = 0; i < r.points.size(); i++) {
-            double[] p = r.points.get(i);
-            double d = SpeedCameraManager.haversineMeters(carLat, carLon, p[0], p[1]);
-            if (d < bestDist) {
-                bestDist = d;
-                bestIdx = i;
+
+        int n = r.points.size();
+        if (n == 1) {
+            double d = SpeedCameraManager.haversineMeters(carLat, carLon, r.points.get(0)[0], r.points.get(0)[1]);
+            if (d < 80.0) clearRoute();
+            return;
+        }
+
+        int bestSegIdx = 0;
+        double bestSegDist = Double.MAX_VALUE;
+        double bestSegRem = 0.0;
+        double[] tmp = new double[2];
+
+        for (int i = 0; i < n - 1; i++) {
+            double[] a = r.points.get(i);
+            double[] b = r.points.get(i + 1);
+            pointToSegmentMeters(carLat, carLon, a[0], a[1], b[0], b[1], tmp);
+            if (tmp[0] < bestSegDist) {
+                bestSegDist = tmp[0];
+                bestSegRem = tmp[1];
+                bestSegIdx = i;
             }
         }
-        double remM = bestDist;
-        for (int i = bestIdx; i < r.points.size() - 1; i++) {
+
+        double remM = bestSegDist + bestSegRem;
+        for (int i = bestSegIdx + 1; i < n - 1; i++) {
             double[] a = r.points.get(i);
             double[] b = r.points.get(i + 1);
             remM += SpeedCameraManager.haversineMeters(a[0], a[1], b[0], b[1]);
         }
+
         r.totalKm = remM / 1000.0;
         double avgKmh = (r.baseKm > 0.2 && r.baseMinutes > 0.2)
                 ? Math.max(18.0, Math.min(110.0, (r.baseKm / r.baseMinutes) * 60.0))
@@ -176,11 +240,34 @@ public class RouteManager {
             clearRoute();
             return;
         }
-        long now = android.os.SystemClock.elapsedRealtime();
-        if (bestDist > 260.0 && (now - lastAutoRerouteMs) > 35_000L) {
-            lastAutoRerouteMs = now;
-            buildRouteAsync(carLat, carLon, r.destLat, r.destLon, r.destName, (nr, msg) -> {});
+
+        // Never auto-reroute coarse offline corridor routes, and never overwrite an existing OSRM route if offline!
+        if (!r.offlineFallback && !rerouteInFlight && bestSegDist > 260.0) {
+            long now = android.os.SystemClock.elapsedRealtime();
+            if ((now - lastAutoRerouteMs) > 35_000L) {
+                lastAutoRerouteMs = now;
+                rerouteOsrmOnlyAsync(carLat, carLon, r);
+            }
         }
+    }
+
+    private void rerouteOsrmOnlyAsync(final double fromLat, final double fromLon, final ActiveRoute prevRoute) {
+        final int expectedGen = routeGen.get();
+        rerouteInFlight = true;
+        new Thread(() -> {
+            try {
+                ActiveRoute updated = tryOsrmRoute(fromLat, fromLon, prevRoute.destLat, prevRoute.destLon, prevRoute.destName);
+                // If OSRM is unreachable (e.g. inside Boom Gorge) or route was cleared/replaced meanwhile, keep current state!
+                if (updated == null || routeGen.get() != expectedGen || activeRoute != prevRoute) {
+                    return;
+                }
+                activeRoute = updated;
+                persistRoute(updated);
+                notifyRouteChanged(updated);
+            } finally {
+                rerouteInFlight = false;
+            }
+        }, "Route-AutoReroute").start();
     }
 
     public void searchAddressAsync(final String query, final SearchCallback cb) {
@@ -229,6 +316,8 @@ public class RouteManager {
     public void buildRouteAsync(final double fromLat, final double fromLon,
                                 final double toLat, final double toLon,
                                 final String destName, final RouteCallback cb) {
+        final int myGen = routeGen.incrementAndGet();
+        rerouteInFlight = false;
         new Thread(() -> {
             ActiveRoute route = tryOsrmRoute(fromLat, fromLon, toLat, toLon, destName);
             String msg;
@@ -239,11 +328,19 @@ public class RouteManager {
                 route = buildOfflineCorridorRoute(fromLat, fromLon, toLat, toLon, destName);
                 msg = String.format(Locale.US, "Офлайн-маршрут: %.1f км (~%d мин)", route.totalKm, route.etaMinutes);
             }
+            // Do not resurrect route if user cancelled or started a newer route while OSRM was in flight!
+            if (routeGen.get() != myGen) {
+                return;
+            }
             activeRoute = route;
             persistRoute(route);
             final ActiveRoute finalR = route;
             final String finalMsg = msg;
-            mainHandler.post(() -> cb.onRouteReady(finalR, finalMsg));
+            mainHandler.post(() -> {
+                if (routeGen.get() != myGen) return;
+                if (routeChangeListener != null) routeChangeListener.onRouteChanged(finalR);
+                if (cb != null) cb.onRouteReady(finalR, finalMsg);
+            });
         }, "Route-Builder").start();
     }
 
@@ -376,6 +473,8 @@ public class RouteManager {
             ar.destLon = Double.parseDouble(mp[1]);
             ar.totalKm = Double.parseDouble(mp[2]);
             ar.etaMinutes = Integer.parseInt(mp[3]);
+            ar.baseKm = ar.totalKm;
+            ar.baseMinutes = Math.max(0.5, ar.etaMinutes);
             ar.offlineFallback = mp.length > 4 && "1".equals(mp[4].trim());
             List<double[]> pts = new ArrayList<>();
             String line;

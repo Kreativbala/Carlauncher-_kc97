@@ -5,7 +5,7 @@
 **Ultra-lightweight dark automotive launcher for Android head units (KTE / KC97 / MT6797 / Android 8.0+)**  
 *Native Canvas Map, Traffic & SpeedCams (0 WebViews) • Auto-Connect Blue ELM327 v1.5 (`goc_spp`) • Full-Width 2-Row Media Deck with Like ♥ • Auto-Night Headlights*
 
-[![Version](https://img.shields.io/badge/version-3.3-00D4FF?style=for-the-badge)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.4-00D4FF?style=for-the-badge)](CHANGELOG.md)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-34D399?style=for-the-badge)](#requirements--build-from-source)
 [![APK Size](https://img.shields.io/badge/APK%20size-~1.5%20MB%20(3%20voices)-F59E0B?style=for-the-badge)](KC97-Cockpit-Launcher.apk)
 [![RAM Usage](https://img.shields.io/badge/RAM-~50%20MB%20(0%20WebViews)-8B5CF6?style=for-the-badge)](docs/ARCHITECTURE.en.md)
@@ -33,7 +33,7 @@ Many aftermarket Chinese Android head units (e.g., **KC97 / X20G_CJ01_KTE / Heli
 
 ---
 
-## Key Features (v3.3)
+## Key Features (v3.4)
 
 ### 0. Right-Hand Drive (RHD) Cockpit Ergonomics + 1-Tap RHD/LHD Switcher (v3.0)
 - **OEM-standard Right-Hand Drive layout by default (calibrated for Honda Stream RN3):**
@@ -59,15 +59,15 @@ Many aftermarket Chinese Android head units (e.g., **KC97 / X20G_CJ01_KTE / Heli
   - Automatically switches to live ECU wheel speed (**`◌ Тоннель • OBD`**) and clears stale camera banners when satellites drop (`> 3.5s`) inside tunnels, clearing frozen readings to `—` if all speed sources drop.
   - Uses pure `GPS_PROVIDER` fixes (eliminating coarse `NETWORK_PROVIDER` cell-tower jumps and routing stale `getLastKnownLocation` strictly to initial viewport preview), while guarding Home/Work/Camera saving until `hasFix()`.
 - **4-Stage Color Coolant Badge (`0105`):** 🔵 `< 50°C` cold • 🟢 `50–98°C` normal • 🟡 `99–106°C` elevated • 🔴 `≥ 107°C` overheat.
-- **Speed-Density Fuel Model with Enlarged `22sp` Typography (Works WITHOUT MAF!):** log-calibrated `VE(MAP, RPM) = 0.460..0.845` curve for **Honda Stream RN3 (K20A 2.0L i-VTEC)**, manual `±%` trim, **multi-tank fill-to-full pump calibration** (dedicated `calibKm` / `calibLiters` window preserving lifetime odometer), pre-ECU GPS rollout + `010D` truncation compensation, selectable `1.5–3.5L`, DFCO coasting cut-off (`RPM > 1200, MAP ≤ 22 kPa, Speed > 15 km/h`), and a 1-tap **`🔑 Wi-Fi ADB (5555)`** switch in `● OBD`.
+- **Speed-Density Fuel Model with Enlarged `22sp` Typography (Works WITHOUT MAF!):** log-calibrated `VE(MAP, RPM) = 0.460..0.845` curve for **Honda Stream RN3 (K20A 2.0L i-VTEC)**, manual `±%` trim, **multi-tank fill-to-full pump calibration** (`calibKm` / `calibLiters`), transparent **`≈`** indicator whenever fuel includes GPS-only fallback estimates without live OBD, selectable `1.5–3.5L`, DFCO coasting cut-off (`RPM > 1200, MAP ≤ 22 kPa, Speed > 15 km/h`), plus on-screen **`🔑 Wi-Fi ADB (5555)`** (OFF by default in APK), **Home Wi-Fi Static IP**, and **OBD MAC** settings in `● OBD`.
 
-### 3. Native Dark Map, Point B Routing, Safe City Cameras & CSV Black Box (v2.0 – v3.3)
-- **Fast Dual-Pool Canvas Map (`NativeMapView`, EPSG:3395):** dedicated `diskExecutor` vs. network `executor` with exponential retry backoff so offline tiles in `/sdcard/KC97MapCache` render instantaneously regardless of weak mobile signal, live Yandex Traffic, 12s auto-recenter, and `KteAutoFloatBar` hidden.
-- **Point B Routing (`🏁 Маршрут`):** address search, Home/Work presets, offline Chuy & Issyk-Kul cities, map long-press with immediate direct `(lat, lon)` handoff to **Yandex Navigator**, automatic off-route recalculation, and offline Boom Gorge fallback.
-- **Safe City Speed Cameras with 3 Bundled Neural Russian Voices, Background Operation & Intersection Cluster Filter (`📷 Камеры`, v3.2–v3.3):**
-  - 100% offline studio neural voice packs bundled inside the APK (**👩 Alisa**, **👩 Svetlana**, **👨 Dmitry**) backed by `CockpitForegroundService` — warns at **420 m** (*"Впереди камера на 60"*) and on overspeed (`+9 km/h` default → *"Снизьте скорость! Камера на 60!"*) even while **Yandex Navigator** or **YouTube** covers the launcher.
-  - **1-Warning-Per-Intersection Filter (v3.3):** groups 4–6 omnidirectional (`dirType=0`) corner poles within a `190 m` intersection cluster and rejects parallel-street cameras outside your road corridor (`±58 m / ±85 m`), while immediately announcing stricter upcoming limits (e.g. `40 km/h` school zone after `60`).
-  - **Atomic Validated GitHub Camera Sync:** parses and validates camera count in memory before writing via `.tmp` + `sync()` + `renameTo()` so network/HTML errors can never wipe the `966`-camera database.
+### 3. Native Dark Map, Point B Routing, Safe City Cameras & CSV Black Box (v2.0 – v3.4)
+- **Self-Healing Dual-Pool Canvas Map (`NativeMapView`, EPSG:3395):** dedicated `diskExecutor` vs. network `executor` with exponential backoff, automatic deletion & re-download of corrupt cached PNGs, atomic `.tmp` + `fsync` + `rename` writes, live Yandex Traffic, 12s auto-recenter, and `KteAutoFloatBar` hidden.
+- **True Segment-Projected Point B Routing (`🏁 Маршрут`, v3.4):** exact `pointToSegmentMeters` projection onto polyline segments (zero false reroutes on decimated long highways), active OSRM route preservation when offline, live polyline refresh on real `> 260 m` off-course reroutes, address search, Home/Work presets, and direct `(lat, lon)` handoff to **Yandex Navigator**.
+- **Safe City Speed Cameras with 3 Bundled Neural Russian Voices, Background Service & Curve Corridor (`📷 Камеры`, v3.2–v3.4):**
+  - 100% offline studio neural voice packs bundled inside the APK (**👩 Alisa**, **👩 Svetlana**, **👨 Dmitry**) backed by `CockpitForegroundService` — warns at **420 m** and on overspeed (`+9 km/h`) even under **Yandex Navigator** or **YouTube**, and uses generic *"Впереди камера"* for unknown-limit (`SPEED=0`) intersection cameras.
+  - **1-Warning-Per-Intersection + Highway Curve Corridor (`d²/2R`, v3.4):** groups 4–6 omnidirectional (`dirType=0`) corner poles within `190 m`, stays narrow in city traffic to reject parallel streets, and widens quadratically with distance and highway speed (`90 km/h @ 420 m → 190 m`, catching `R=500 m` curve cameras at full `420 m`).
+  - **Timestamped Atomic GitHub Camera Sync (`# DB_EPOCH`):** automatically selects the fresher database between `/sdcard` GitHub syncs and newly installed APKs, validating parsed camera count before atomic `.tmp` replacement.
 - **Smart Adaptive `65°C` `MT6797` Thermal Governor (Active in Foreground & Background):** keeps all 10 cores active below `65°C` for fast cold app launches without ANR dialogs, automatically parking the 2 `Cortex-A72` furnace cores at `≥ 65°C` (`≤ 56°C` release).
 - **Managed Dashcam (`com.fvision.camera`):** launches on boot/ACC wake and auto-minimizes back to KC97 Cockpit after 4s (automatically disarmed if the driver opens another app).
 - **1 Hz CSV Trip Logger (`/sdcard/KC97Logs/`):** continuous background ECU + live GPS coordinate black box with clean `ACC OFF` file close and 1-tap Share export.
@@ -100,9 +100,11 @@ The launcher syncs directly against [`cameras/speedcam_kg.txt`](cameras/speedcam
 ## Quick Install (Prebuilt APK)
 
 ```powershell
-.\install.ps1 -DeviceIp 192.168.0.210
+.\install.ps1 -DeviceIp <HEAD_UNIT_IP>
+# Optional: disable Wi-Fi ADB after deployment:
+.\install.ps1 -DeviceIp <HEAD_UNIT_IP> -DisableWifiAdb
 ```
-[install.ps1](install.ps1) installs [KC97-Cockpit-Launcher.apk](KC97-Cockpit-Launcher.apk), registers `/kuser/app/KC97CarLauncher/` (`FLAG_SYSTEM`), grants all permissions including `WRITE_SECURE_SETTINGS`, updates `/ksys/etc/accwhitelist.conf` & `recentlist.conf`, enables persistent Wi-Fi ADB (`5555`), hides `FloatBar`, and sets KC97 Cockpit as the default Home launcher.
+[install.ps1](install.ps1) installs [KC97-Cockpit-Launcher.apk](KC97-Cockpit-Launcher.apk), registers `/kuser/app/KC97CarLauncher/` (`FLAG_SYSTEM`), grants all permissions including `WRITE_SECURE_SETTINGS`, updates `/ksys/etc/accwhitelist.conf` & `recentlist.conf`, syncs Wi-Fi ADB state with launcher preferences, hides `FloatBar`, and sets KC97 Cockpit as the default Home launcher (supports optional gitignored `local.env.ps1` for local deployment defaults).
 
 ---
 

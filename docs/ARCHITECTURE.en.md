@@ -1,6 +1,6 @@
 **🇬🇧 English** | **[🇷🇺 Русский](ARCHITECTURE.md)**
 
-# Technical Architecture — KC97 Cockpit Launcher (v3.3)
+# Technical Architecture — KC97 Cockpit Launcher (v3.4)
 
 ## 1. Target Platform & Design Philosophy
 
@@ -17,14 +17,14 @@ Core design principle — **zero external dependencies and zero WebViews**:
 
 | Class | Responsibility |
 |---|---|
-| `MainActivity` | RHD/LHD responsive dashboard layout (default RHD for Honda Stream RN3: 67% map on left with center-edge controls + 33% telemetry on right beside the wheel; bottom 51% dock + 49% 2-row media deck), persistent background GPS & `MT6797` adaptive thermal control (`65°C / 56°C`), GPS+OBD tunnel speed watchdog, auto-night brightness, managed DVR autostart/minimize, and `UID 1000` static home Wi-Fi IP helper (`192.168.0.x` guarded). |
+| `MainActivity` | RHD/LHD responsive dashboard layout (default RHD for Honda Stream RN3: 67% map on left with center-edge controls + 33% telemetry on right beside the wheel; bottom 51% dock + 49% 2-row media deck), unconditional `GPS_PROVIDER` registration + `onProviderEnabled()`, persistent background `MT6797` adaptive thermal control (`65°C / 56°C`), GPS+OBD tunnel speed watchdog, auto-night brightness, managed DVR autostart/minimize, and optional `UID 1000` static Home Wi-Fi IP helper with dynamic gateway subnet guard. |
 | `CockpitForegroundService` | Ultra-lightweight `IMPORTANCE_LOW` Foreground Service active while `ACC` is ON (stopping on `ACTION_SCREEN_OFF`): keeps Android 8.0 1 Hz GPS, SpeedCam voice alerts, odometer fusion, and CPU thermal protection exempt from background throttling while Navigator or YouTube is fullscreen. |
-| `NativeMapView` | Multi-threaded raster tile renderer for Yandex Maps (EPSG:3395) with dedicated disk vs. network thread pools + retry backoff, live traffic (`jgo`), route polylines, speed camera markers, offline parent-tile fallback, and `ColorMatrix` night dimming. |
-| `ObdBridgeManager` | Process-wide single-instance (`INSTANCE_LOCK` + `sppConnectGate`) ELM327 v1.5 poller over `/dev/socket/goc_spp` (exact 12-byte MAC frame) + `/data/goc/bt_conf.ini` auto-discovery + `127.0.0.1:35000` TCP bridge + Speed-Density fuel computer with dedicated multi-tank `calib_km`/`calib_liters` window + guaranteed `finally` reset & `ACTION_SCREEN_OFF` teardown. |
+| `NativeMapView` | Multi-threaded raster tile renderer for Yandex Maps (EPSG:3395) with dedicated disk vs. network thread pools + retry backoff, automatic corrupt-tile deletion & network re-fetch, atomic `.tmp` + `fsync` writes, live traffic (`jgo`), route polylines, speed camera markers, and `ColorMatrix` night dimming. |
+| `ObdBridgeManager` | Process-wide single-instance (`INSTANCE_LOCK` + `sppConnectGate`) ELM327 v1.5 poller over `/dev/socket/goc_spp` (exact 12-byte MAC frame) + `/data/goc/bt_conf.ini` auto-discovery + `127.0.0.1:35000` TCP bridge + Speed-Density fuel computer with multi-tank `calib_km`/`calib_liters` window, `≈` GPS-fallback fuel tagging, and `finally` / `ACTION_SCREEN_OFF` teardown. |
 | `CarMediaListenerService` | `NotificationListenerService` + `MediaSessionManager` + background `MediaBrowser` cold-start `▶ Play` wakeup (with `cancelPendingPlayFallbacks` on pause/sleep) + `WRITE_SECURE_SETTINGS` self-heal + `su 0 dumpsys media_session` fallback: metadata, cover art, live `getQueue()` playlist, `skipToQueueItem()`, and native Like `♥` (`PlaybackState.CustomAction` / `Rating`) for Yandex Music & Spotify. |
 | `MediaIconButton` | Custom vector Canvas renderer for oversized `PREV`, `PLAY`, `PAUSE`, `NEXT`, `MINUS`, `PLUS`, `HEART_OUTLINE`, and `HEART_FILLED` buttons. |
-| `SpeedCameraManager` | Direction-aware 420 m speed camera warner (`±58 m / ±85 m` road-corridor cross-track filter, `190 m` multi-pole intersection deduplication, `+9 km/h` default margin, 3 bundled `STORED` offline studio Russian voice packs `Alisa / Svetlana / Dmitry` + `AudioFocus`), validated atomic GitHub Raw sync (`cameras/speedcam_kg.txt`), and separate `user_cameras.txt`. |
-| `RouteManager` | Nominatim geocoder, `hasFix()`-guarded Home/Work favorites, persistent OSRM routing with proportional ETA & `> 260 m` automatic off-route recalculation, and offline Chuy–Boom–Issyk-Kul corridor router. |
+| `SpeedCameraManager` | Direction-aware 420 m speed camera warner (dynamic `computeDynamicCorridorHalfWidthM` `d²/2R` highway curve corridor & narrow city filter, `190 m` multi-pole intersection deduplication, honest `SPEED=0` generic voice, `+9 km/h` margin, 3 bundled `STORED` Russian voice packs), `# DB_EPOCH` freshness selection, and validated atomic GitHub Raw sync. |
+| `RouteManager` | Nominatim geocoder, `hasFix()`-guarded Home/Work favorites, exact `pointToSegmentMeters` polyline segment tracking, active OSRM preservation when offline, `RouteChangeListener` live map refresh, `routeGen` cancellation guard, and offline Chuy–Boom–Issyk-Kul corridor router. |
 | `OfflineMapUpdater` | On-device Wi-Fi downloader for missing regional & `z=14` Boom Gorge offline tiles. |
 | `TripLogger` | Silent 1 Hz CSV telemetry black box (`/sdcard/KC97Logs/*.csv`, 30-day retention) with 1-tap Share export. |
 | `CarStatusView` / `AppDrawerDialog` | Dynamic top-down car graphic (headlights, brake lights, reverse) and 6-column dark app drawer. |
@@ -35,7 +35,7 @@ Core design principle — **zero external dependencies and zero WebViews**:
 
 On KTE head units using the external **SD-968** UART Bluetooth module (`/dev/ttyMT3`, daemon `/ksys/bin/sdsdk968`), Android's standard `com.android.bluetooth` service is stripped, but SPP access is exposed through a world-accessible Unix socket:
 - Socket path: `/dev/socket/goc_spp` (`srwxrwxrwx`, usable without root).
-- **Critical `sdsdk968` binary detail (`sub_97c0` @ `0x0097e8`):** when `spp_handle == 0` after reboot/sleep, the daemon checks `cmp r1, #0xc` (`len == 12`)! You MUST write **strictly 12 ASCII bytes of the MAC address WITHOUT `\r\n`** (e.g., `"001DA50821EB"`) and wait `~4.5 s` for `bt_spp_connect` (`0x18b9c`) to open the RFCOMM channel. Appending `\r\n` (14 bytes) skips `bt_spp_connect`, while sending `AT#SP` to `/dev/goc_serial` triggers Apple iAP and forces `KteBTService` to kill/restart `sdsdk968`.
+- **Critical `sdsdk968` binary detail (`sub_97c0` @ `0x0097e8`):** when `spp_handle == 0` after reboot/sleep, the daemon checks `cmp r1, #0xc` (`len == 12`)! You MUST write **strictly 12 ASCII bytes of the MAC address WITHOUT `\r\n`** (e.g., `"AABBCCDDEEFF"`) and wait `~4.5 s` for `bt_spp_connect` (`0x18b9c`) to open the RFCOMM channel. Appending `\r\n` (14 bytes) skips `bt_spp_connect`, while sending `AT#SP` to `/dev/goc_serial` triggers Apple iAP and forces `KteBTService` to kill/restart `sdsdk968`.
 - Auto-MAC discovery: `ObdBridgeManager` automatically parses `/data/goc/bt_conf.ini` (`[PAIRSTLIST]`) to discover the paired `OBDII` adapter address.
 - Once connected, the socket behaves as a raw transparent serial link to ELM327.
 
@@ -87,13 +87,13 @@ $$\text{Fuel Rate (L/h)} = \text{MAF}_{\text{est}} \cdot \frac{3600}{14.7 \cdot 
 
 ---
 
-## 6. Speed Camera Radar, Multi-Pole Intersection Deduplication & Background Service (v3.3)
+## 6. Speed Camera Radar, Multi-Pole Intersection Deduplication & Background Service (v3.3–v3.4)
 
 - **Uninterrupted Background Operation (`CockpitForegroundService`):** an `IMPORTANCE_LOW` Foreground Service runs while `ACC` is ON and stops on `ACTION_SCREEN_OFF`, allowing `LocationManager` and the 1 Hz watchdog to keep running underneath Yandex Navigator or YouTube.
-- **3-Layer "1 Intersection = 1 Announcement" Filter:**
-  1. **Road-Corridor Cross-Track Filter (`crossTrackM = dist · sin(offBow)`):** in addition to strict `±55°` front-hemisphere gating (dropping passed poles immediately), lateral offset is capped at `≤ 58 m` for omnidirectional urban cameras (`dirType == 0`) and `≤ 85 m` for directional highway cameras (`dirType == 1, 2`), rejecting cameras on parallel city streets 1 block (`180–250 m`) away.
+- **3-Layer "1 Intersection = 1 Announcement" & Highway Curve Corridor:**
+  1. **Dynamic Road-Corridor Cross-Track Filter (`computeDynamicCorridorHalfWidthM`):** in addition to strict `±55°` front-hemisphere gating, lateral offset `crossTrackM = dist · sin(offBow)` scales quadratically with distance and highway speed (`d² / 2R` curve geometry): narrow in city traffic (`≤ 60 km/h` → `40–75 m`) to reject parallel city streets `180–250 m` away, expanding to `190 m` at `90 km/h @ 420 m` so `R = 500 m` curve cameras trigger at full `420 m`.
   2. **Intersection Cluster Cooldown (`190 m` + `16 s` gap):** announcing *«Впереди камера на 60»* automatically marks all 4–6 sibling corner poles within `190 m` as announced, unless an upcoming camera has a **stricter** positive limit (e.g., `40 km/h` school zone after `60`).
-  3. **No Audio Pile-Up & Atomic DB Sync:** `audioCurrentlyPlaying` drops overlapping calm advance alerts; all 66 voice MP3s are normalized to POSIX `/` `STORED` 4-byte `zipalign`ed entries in `build.ps1`; GitHub updates validate parsed camera counts in memory before atomic `.tmp` replacement.
+  3. **Timestamped `# DB_EPOCH` Selection, Honest `SPEED=0` & Atomic DB Sync:** unknown-limit intersection cameras retain `SPEED=0` (announcing generic *«Впереди камера»*); `reloadCameras()` compares `# DB_EPOCH` headers so newer APK assets override older `/sdcard` syncs and vice versa; all 66 voice MP3s are normalized to POSIX `/` `STORED` 4-byte `zipalign`ed entries.
 
 ---
 

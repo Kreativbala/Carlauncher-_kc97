@@ -524,13 +524,14 @@ public class NativeMapView extends View {
         if (paused) return;
         Long retryAt = tileRetryAfterMs.get(key);
         long now = android.os.SystemClock.elapsedRealtime();
-        File diskFile = getDiskTileFile(z, x, y);
+        final File diskFile = getDiskTileFile(z, x, y);
         boolean onDisk = diskFile.exists() && diskFile.length() > 100;
         if (!onDisk && retryAt != null && now < retryAt) return;
         if (!inFlight.add(key)) return;
 
         if (onDisk) {
             diskExecutor.execute(() -> {
+                boolean handedOffToNetwork = false;
                 try {
                     Bitmap bmp = BitmapFactory.decodeFile(diskFile.getAbsolutePath());
                     if (bmp != null) {
@@ -538,14 +539,50 @@ public class NativeMapView extends View {
                         mainHandler.post(this::invalidate);
                         return;
                     }
+                    // Corrupt/truncated file on disk: delete it and immediately re-fetch from network!
+                    try { diskFile.delete(); } catch (Throwable ignored) {}
+                    if (retryAt == null || android.os.SystemClock.elapsedRealtime() >= retryAt) {
+                        handedOffToNetwork = true;
+                        fetchBaseTileFromNetwork(key, z, x, y, diskFile);
+                    }
                 } catch (Throwable ignored) {
+                    handedOffToNetwork = false;
                 } finally {
-                    inFlight.remove(key);
+                    if (!handedOffToNetwork) {
+                        inFlight.remove(key);
+                    }
                 }
             });
             return;
         }
 
+        fetchBaseTileFromNetwork(key, z, x, y, diskFile);
+    }
+
+    static void writeFileAtomically(File target, byte[] bytes) throws Exception {
+        File parent = target.getParentFile();
+        if (parent != null && !parent.exists()) parent.mkdirs();
+        File tmp = new File(parent, target.getName() + ".tmp." + Thread.currentThread().getId());
+        try (FileOutputStream fos = new FileOutputStream(tmp)) {
+            fos.write(bytes);
+            fos.getFD().sync();
+        }
+        if (target.exists() && !tmp.renameTo(target)) {
+            target.delete();
+            if (!tmp.renameTo(target)) {
+                try (FileOutputStream fos2 = new FileOutputStream(target)) {
+                    fos2.write(bytes);
+                    fos2.getFD().sync();
+                } finally {
+                    tmp.delete();
+                }
+            }
+        } else if (!target.exists() && !tmp.renameTo(target)) {
+            tmp.delete();
+        }
+    }
+
+    private void fetchBaseTileFromNetwork(final String key, final int z, final int x, final int y, final File diskFile) {
         executor.execute(() -> {
             HttpURLConnection conn = null;
             boolean ok = false;
@@ -568,11 +605,7 @@ public class NativeMapView extends View {
                         tileCache.put(key, bmp);
                         mainHandler.post(this::invalidate);
                         try {
-                            File parent = diskFile.getParentFile();
-                            if (parent != null && !parent.exists()) parent.mkdirs();
-                            try (FileOutputStream fos = new FileOutputStream(diskFile)) {
-                                fos.write(bytes);
-                            }
+                            writeFileAtomically(diskFile, bytes);
                         } catch (Throwable ignored) {}
                     }
                 }
@@ -605,6 +638,8 @@ public class NativeMapView extends View {
                     tileCache.put(pKey, pb);
                     mainHandler.post(this::invalidate);
                     return;
+                } else {
+                    try { pf.delete(); } catch (Throwable ignored) {}
                 }
             }
         }

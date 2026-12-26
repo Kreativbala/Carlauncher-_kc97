@@ -1,11 +1,24 @@
 param(
-    [Parameter(Mandatory=$true)]
-    [string]$DeviceIp,
+    [Parameter(Mandatory=$false)]
+    [string]$DeviceIp = "",
     [int]$Port = 5555,
     [switch]$PushOfflineMaps,
-    [switch]$DisableWifiAdb
+    [switch]$DisableWifiAdb,
+    [string]$HomeWifiSsid = "",
+    [string]$HomeWifiIp = "",
+    [string]$HomeWifiGateway = "",
+    [string]$ObdMac = ""
 )
 $ErrorActionPreference = "Stop"
+
+# Optional gitignored local environment overrides (keeps personal IP / Wi-Fi SSID / OBD MAC out of public Git)
+$localEnv = Join-Path $PSScriptRoot "local.env.ps1"
+if (Test-Path $localEnv) {
+    . $localEnv
+}
+if ([string]::IsNullOrWhiteSpace($DeviceIp)) {
+    throw "DeviceIp is required! Pass -DeviceIp <HEAD_UNIT_IP> or set `$DeviceIp in local.env.ps1."
+}
 
 # Locate adb from PATH or Android SDK
 $adbCmd = Get-Command adb.exe -ErrorAction SilentlyContinue
@@ -37,11 +50,12 @@ $target = "${DeviceIp}:${Port}"
 foreach ($pkg in @("com.kc97.carlauncher", "ru.yandex.music", "com.spotify.music")) {
     & $adb -s $target shell "su 0 sh -c 'grep -qxF $pkg /ksys/etc/accwhitelist.conf 2>/dev/null || echo $pkg >> /ksys/etc/accwhitelist.conf; grep -qxF $pkg /ksys/etc/recentlist.conf 2>/dev/null || echo $pkg >> /ksys/etc/recentlist.conf'"
 }
-if (-not $DisableWifiAdb) {
+if ($DisableWifiAdb) {
+    & $adb -s $target shell "su 0 setprop persist.adb.tcp.port ''"
+} else {
     & $adb -s $target shell "su 0 setprop persist.adb.tcp.port 5555"
 }
 & $adb -s $target shell "su 0 sh -c 'settings put system FloatBar 0; settings put secure anr_show_background 0; pm disable-user --user 0 com.kte.floatbar >/dev/null 2>&1'"
-& $adb -s $target shell "su 1000 sh -c 'CLASSPATH=/kuser/app/KC97CarLauncher/KC97CarLauncher.apk app_process /system/bin com.kc97.carlauncher.MainActivity --pin-static-wifi'"
 & $adb -s $target shell "su 0 sh -c 'pm disable com.kc97.carlauncher/com.kc97.carlauncher.CarMediaListenerService >/dev/null 2>&1; pm enable com.kc97.carlauncher/com.kc97.carlauncher.CarMediaListenerService >/dev/null 2>&1'"
 & $adb -s $target shell "su 0 cmd package compile -m speed-profile -f com.kc97.carlauncher"
 & $adb -s $target shell "su 0 cmd package set-home-activity com.kc97.carlauncher/.MainActivity"
@@ -57,5 +71,16 @@ if ($PushOfflineMaps) {
     }
 }
 
-& $adb -s $target shell "am start -n com.kc97.carlauncher/.MainActivity"
-Write-Host "Installed & launched KC97 Cockpit v3.3 on $target!"
+$wifiAdbBool = if ($DisableWifiAdb) { "false" } else { "true" }
+$startCmd = "am start -n com.kc97.carlauncher/.MainActivity --ez set_wifi_adb $wifiAdbBool"
+if (-not [string]::IsNullOrWhiteSpace($HomeWifiSsid) -and -not [string]::IsNullOrWhiteSpace($HomeWifiIp)) {
+    $startCmd += " --es set_home_ssid '$HomeWifiSsid' --es set_home_ip '$HomeWifiIp'"
+    if (-not [string]::IsNullOrWhiteSpace($HomeWifiGateway)) {
+        $startCmd += " --es set_home_gw '$HomeWifiGateway'"
+    }
+}
+if (-not [string]::IsNullOrWhiteSpace($ObdMac)) {
+    $startCmd += " --es set_obd_mac '$ObdMac'"
+}
+& $adb -s $target shell $startCmd
+Write-Host "Installed & launched KC97 Cockpit v3.4 on $target (Wi-Fi ADB=$wifiAdbBool)!"
