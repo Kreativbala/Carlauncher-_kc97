@@ -8,13 +8,16 @@ import android.os.Environment;
 import android.os.SystemClock;
 import android.util.Log;
 
+import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.FileReader;
 import java.io.FileWriter;
 import java.text.SimpleDateFormat;
 import java.util.Arrays;
+import java.util.Calendar;
 import java.util.Date;
 import java.util.Locale;
 
@@ -163,6 +166,93 @@ public class TripLogger {
         } catch (Throwable ignored) {}
 
         return "Экспортировано " + copied + " лог(ов) в Download/KC97Logs (" + toShare.getName() + ")";
+    }
+
+    public static class PeriodSummary {
+        public double km = 0.0;
+        public double liters = 0.0;
+        public int trips = 0;
+        public double avgL100() { return km > 0.2 ? (liters / km) * 100.0 : 0.0; }
+    }
+
+    /**
+     * Computes real driving summaries from /sdcard/KC97Logs/trip_*.csv for:
+     * [0] Today, [1] Last 7 days, [2] Last 30 days.
+     */
+    public PeriodSummary[] computePeriodSummaries() {
+        flush();
+        PeriodSummary today = new PeriodSummary();
+        PeriodSummary week = new PeriodSummary();
+        PeriodSummary month = new PeriodSummary();
+        PeriodSummary[] out = new PeriodSummary[]{today, week, month};
+
+        File[] files = listLogsSorted();
+        if (files == null || files.length == 0) return out;
+
+        Calendar cal = Calendar.getInstance();
+        cal.set(Calendar.HOUR_OF_DAY, 0);
+        cal.set(Calendar.MINUTE, 0);
+        cal.set(Calendar.SECOND, 0);
+        cal.set(Calendar.MILLISECOND, 0);
+        long startOfTodayMs = cal.getTimeInMillis();
+        long nowMs = System.currentTimeMillis();
+        long startOfWeekMs = nowMs - 7L * 24L * 3600L * 1000L;
+        long startOfMonthMs = nowMs - 30L * 24L * 3600L * 1000L;
+        SimpleDateFormat nameFmt = new SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US);
+
+        for (File f : files) {
+            long fileMs = f.lastModified();
+            String nm = f.getName();
+            if (nm.startsWith("trip_") && nm.length() >= 21) {
+                try {
+                    Date d = nameFmt.parse(nm.substring(5, 21));
+                    if (d != null) fileMs = d.getTime();
+                } catch (Throwable ignored) {}
+            }
+            if (fileMs < startOfMonthMs) continue;
+
+            double tripKm = 0.0;
+            double tripLit = 0.0;
+            double prevKm = -1.0;
+            double prevLit = -1.0;
+            try (BufferedReader br = new BufferedReader(new FileReader(f))) {
+                String header = br.readLine();
+                if (header == null) continue;
+                String line;
+                while ((line = br.readLine()) != null) {
+                    String[] p = line.split(",");
+                    if (p.length < 13) continue;
+                    try {
+                        double km = Double.parseDouble(p[11]);
+                        double lit = Double.parseDouble(p[12]);
+                        if (prevKm >= 0.0) {
+                            double dKm = km - prevKm;
+                            double dLit = lit - prevLit;
+                            if (dKm > 0.0 && dKm < 5.0) tripKm += dKm;
+                            if (dLit > 0.0 && dLit < 1.0) tripLit += dLit;
+                        }
+                        prevKm = km;
+                        prevLit = lit;
+                    } catch (Throwable ignored) {}
+                }
+            } catch (Throwable ignored) {}
+
+            if (tripKm < 0.05 && tripLit < 0.01) continue;
+            month.km += tripKm;
+            month.liters += tripLit;
+            month.trips++;
+            if (fileMs >= startOfWeekMs) {
+                week.km += tripKm;
+                week.liters += tripLit;
+                week.trips++;
+            }
+            if (fileMs >= startOfTodayMs) {
+                today.km += tripKm;
+                today.liters += tripLit;
+                today.trips++;
+            }
+        }
+        return out;
     }
 
     private static boolean copyFile(File src, File dst) {

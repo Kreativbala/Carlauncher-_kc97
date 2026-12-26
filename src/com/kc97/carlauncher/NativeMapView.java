@@ -53,6 +53,8 @@ public class NativeMapView extends View {
     private boolean hasGps = false;
     private int zoom = 14;
     private boolean followCar = true;
+    private boolean autoZoomBySpeed = false;
+    private long manualZoomOverrideUntilMs = 0L;
     private boolean showTraffic = true;
     private boolean nightDimMode = false;
     private boolean paused = false;
@@ -256,6 +258,10 @@ public class NativeMapView extends View {
         updateGps(lat, lon, true, bearing, speedKmh);
     }
 
+    public void setAutoZoomBySpeed(boolean enabled) {
+        this.autoZoomBySpeed = enabled;
+    }
+
     public void updateGps(double lat, double lon, boolean hasBearing, float bearing, int speedKmh) {
         carLat = lat;
         carLon = lon;
@@ -264,12 +270,20 @@ public class NativeMapView extends View {
         if (followCar) {
             centerLat = carLat;
             centerLon = carLon;
+            if (autoZoomBySpeed && android.os.SystemClock.elapsedRealtime() > manualZoomOverrideUntilMs) {
+                int targetZoom = zoom;
+                if (speedKmh >= 85) targetZoom = 13;
+                else if (speedKmh >= 55 && speedKmh <= 78) targetZoom = 14;
+                else if (speedKmh < 45 && speedKmh >= 5) targetZoom = 15;
+                if (targetZoom != zoom) zoom = targetZoom;
+            }
         }
         invalidate();
     }
 
     public void zoomBy(int delta) {
         int nz = Math.max(9, Math.min(18, zoom + delta));
+        manualZoomOverrideUntilMs = android.os.SystemClock.elapsedRealtime() + 25_000L;
         if (nz != zoom) {
             zoom = nz;
             invalidate();

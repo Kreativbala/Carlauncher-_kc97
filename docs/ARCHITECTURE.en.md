@@ -1,6 +1,6 @@
 **🇬🇧 English** | **[🇷🇺 Русский](ARCHITECTURE.md)**
 
-# Technical Architecture — KC97 Cockpit Launcher (v3.5)
+# Technical Architecture — KC97 Cockpit Launcher (v4.0)
 
 ## 1. Target Platform & Design Philosophy
 
@@ -8,7 +8,7 @@ Designed specifically for aftermarket KTE Android head units (tested on **KTE KC
 
 Core design principle — **zero external dependencies and zero WebViews**:
 - Entire UI is constructed programmatically using native Android `View` and `Canvas` APIs.
-- Avoiding AndroidX, Gradle bloat, and Chromium WebViews keeps pure bytecode around **~120 KB** (**~1.5 MB** total signed APK including 66 uncompressed offline studio Russian voice MP3 clips across 3 voice packs), idle CPU near **0%**, and active RAM footprint around **~45–55 MB**.
+- Avoiding AndroidX, Gradle bloat, and Chromium WebViews keeps pure bytecode around **~150 KB** (**~1.8 MB** total signed APK including 78 uncompressed offline studio Russian voice MP3 clips across 3 voice packs), idle CPU near **0%**, and active RAM footprint around **~45–55 MB**.
 - A persistent base copy is installed under `/kuser/app/KC97CarLauncher/KC97CarLauncher.apk` (leaving `dm-verity` `/system` untouched) so `PackageManager` grants `FLAG_SYSTEM` on boot, while `/ksys/etc/accwhitelist.conf` and `/ksys/etc/recentlist.conf` protect the process across `ACC OFF` sleep cycles.
 
 ---
@@ -17,9 +17,13 @@ Core design principle — **zero external dependencies and zero WebViews**:
 
 | Class | Responsibility |
 |---|---|
-| `MainActivity` | RHD/LHD responsive dashboard layout (default RHD for Honda Stream RN3: 67% map on left with center-edge controls + 33% telemetry on right beside the wheel; bottom 51% dock + 49% 2-row media deck), unconditional `GPS_PROVIDER` registration + `onProviderEnabled()`, persistent background `MT6797` adaptive thermal control (`65°C / 56°C`), GPS+OBD tunnel speed watchdog, auto-night brightness, managed DVR autostart/minimize, and optional `UID 1000` static Home Wi-Fi IP helper with strict IPv4 validation & positional `$1..$4` `argv` (zero shell interpolation). |
+| `MainActivity` | Thin UI client (`CockpitForegroundService.UiObserver`): RHD/LHD responsive dashboard layout (67% map on left with center-edge controls + 33% telemetry on right; bottom 51% dock + 49% media deck), tappable `tvCheckEngineBadge` (`⚠ Check`) & `tvCameraBanner` («🚫 Камеры здесь нет»), 4-category settings hub, Diagnostics / Trip Summary / OTA dialogs, auto-night brightness, and managed DVR autostart/minimize. |
 | `ProvisioningReceiver` | Non-exported (`android:exported="false"`, `WRITE_SECURE_SETTINGS`) provisioning receiver invoked strictly by `root/ADB` during `install.ps1` (blocked for all third-party apps): updates Wi-Fi ADB toggle, strict IPv4 Home Wi-Fi config, and OBD MAC. |
-| `CockpitForegroundService` | Ultra-lightweight `IMPORTANCE_LOW` Foreground Service active while `ACC` is ON (stopping on `ACTION_SCREEN_OFF`): keeps Android 8.0 1 Hz GPS, SpeedCam voice alerts, odometer fusion, and CPU thermal protection exempt from background throttling while Navigator or YouTube is fullscreen. |
+| `CockpitForegroundService` | Primary background engine (`IMPORTANCE_LOW`), active during `ACC ON` and stopped cleanly on `ACTION_SCREEN_OFF`: owns `LocationManager` (`GPS_PROVIDER` unconditional + `onProviderEnabled`), `ObdBridgeManager`, `SpeedCameraManager`, `RouteManager`, `TripLogger`, `VehicleHealthMonitor`, 1 Hz GPS+OBD tunnel speed watchdog, and `MT6797` adaptive thermal control (`65°C / 56°C`). Survives `MainActivity` destruction under Navigator or YouTube. |
+| `VehicleHealthMonitor` | Debounced voice & visual vehicle health monitor: engine overheat (`≥ 108°C` × 3 s, reset `≤ 104°C`), alternator charge drop (`< 12.2 V` @ `≥ 600 RPM` × 8 s), moving with raised handbrake (`≥ 12 km/h` × 3 s), and active Check Engine MIL (`PID 0101`). |
+| `CrashHandler` | Uncaught exception logger saving timestamped stack traces to `/sdcard/KC97Logs/crash_*.txt` (retains 15 newest files). |
+| `BackupManager` | Exports & restores all 4 `SharedPreferences` + `user_cameras.txt` + `ignored_cameras.txt` to `/sdcard/KC97Logs/kc97_backup.json`. |
+| `OtaUpdater` | 1-tap GitHub Releases (`/latest`) updater: atomic APK download, `packageName` + `versionCode` + exact **signing certificate SHA-256** verification, `/kuser/app/KC97CarLauncher/KC97CarLauncher.apk.bak` backup, and automatic rollback if `pm install -r` fails. |
 | `NativeMapView` | Multi-threaded raster tile renderer for Yandex Maps (EPSG:3395) with dedicated disk vs. network thread pools + retry backoff, automatic corrupt-tile deletion & network re-fetch, atomic `.tmp` + `fsync` writes, live traffic (`jgo`), route polylines, speed camera markers, and `ColorMatrix` night dimming. |
 | `ObdBridgeManager` | Process-wide single-instance (`INSTANCE_LOCK` + `sppConnectGate`) ELM327 v1.5 poller over `/dev/socket/goc_spp` (exact 12-byte MAC frame) + `/data/goc/bt_conf.ini` auto-discovery + `127.0.0.1:35000` TCP bridge + Speed-Density fuel computer with multi-tank `calib_km`/`calib_liters` window, `≈` GPS-fallback fuel tagging, and `finally` / `ACTION_SCREEN_OFF` teardown. |
 | `CarMediaListenerService` | `NotificationListenerService` + `MediaSessionManager` + background `MediaBrowser` cold-start `▶ Play` wakeup (with `cancelPendingPlayFallbacks` on pause/sleep) + `WRITE_SECURE_SETTINGS` self-heal + `su 0 dumpsys media_session` fallback: metadata, cover art, live `getQueue()` playlist, `skipToQueueItem()`, and native Like `♥` (`PlaybackState.CustomAction` / `Rating`) for Yandex Music & Spotify. |
@@ -74,8 +78,8 @@ $$\text{Fuel Rate (L/h)} = \text{MAF}_{\text{est}} \cdot \frac{3600}{14.7 \cdot 
 ### Coolant Temperature (`0105`, °C = byte - 40)
 - `< 50°C` — 🔵 Blue (`#38BDF8` / `#0D2842`)
 - `50 .. 98°C` — 🟢 Green (`#4ADE80` / `#0F2920`)
-- `99 .. 106°C` — 🟡 Yellow (`#FDE047` / `#3B2A0A`)
-- `≥ 107°C` — 🔴 Red (`#FCA5A5` / `#4C0D19`)
+- `99 .. 107°C` — 🟡 Yellow (`#FDE047` / `#3B2A0A`)
+- `≥ 108°C` — 🔴 Red (`#FCA5A5` / `#4C0D19`) + `car_overheat.mp3` voice alert after 3 s
 
 ### Anti-Drift Speedometer Fusion, 3.5 s Watchdog & Tunnel Fallback (v3.2–v3.3)
 - **Pure Satellite `GPS_PROVIDER` Stream:** `NETWORK_PROVIDER` subscription is omitted to prevent 300–1500 m cell-tower jumps, and stale `getLastKnownLocation` (`> 4 s`) only pans the initial map preview (`setInitialPreviewCenter`) without setting `hasFix()`.

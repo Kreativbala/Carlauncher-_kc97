@@ -54,18 +54,21 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
-public class MainActivity extends Activity implements LocationListener, CarMediaListenerService.MediaUpdateListener {
+public class MainActivity extends Activity implements CockpitForegroundService.UiObserver, CarMediaListenerService.MediaUpdateListener {
     private static final String TAG_BT = "KC97_BT";
     private static final String PREFS_NAME = "kc97_cockpit";
     private static final String KEY_MEDIA_TAB = "media_tab_v11";
     private static final String KEY_AUTO_DVR = "auto_start_dvr_v24";
     private static final String KEY_RHD_SWAP = "rhd_car_right_v29";
-    private static final String KEY_COOL_CPU = "cool_cpu_8core_v31";
+    static final String KEY_COOL_CPU = "cool_cpu_8core_v31";
     static final String KEY_WIFI_ADB = "wifi_adb_enabled_v33";
     static final String KEY_HOME_WIFI_SSID = "home_wifi_ssid";
     static final String KEY_HOME_WIFI_IP = "home_wifi_static_ip";
     static final String KEY_HOME_WIFI_GW = "home_wifi_gateway";
     static final String KEY_OBD_MAC = "obd_mac";
+    static final String KEY_HEALTH_VOICE = "car_health_voice_v40";
+    static final String KEY_AUTO_ZOOM = "map_auto_zoom_v40";
+    static final String KEY_FUEL_PRICE = "fuel_price_kgs_v40";
     private static final java.util.regex.Pattern IPV4_PATTERN = java.util.regex.Pattern.compile(
             "^(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}$");
 
@@ -85,6 +88,7 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
     private TextView tvVoltage;
     private TextView tvVolume;
     private TextView tvObdBadge;
+    private TextView tvCheckEngineBadge;
     private TextView tvTemp;
     private TextView tvSpeed;
     private TextView tvCoolantBadge;
@@ -101,32 +105,9 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
     private boolean isAccSleeping = false;
     private boolean userManuallyOpenedDvr = false;
     private long wakeAutoMinimizeUntilMs = 0L;
-    private volatile Boolean a72ParkedByThermal = null;
-    private long lastGpsFixElapsedMs = 0L;
-    private long lastObdSpeedElapsedMs = 0L;
-    private int lastFilteredGpsSpeedKmh = 0;
-    private boolean hadAnySpeedSource = false;
-    private long lastWatchdogThermalCheckMs = 0L;
-    private boolean locationUpdatesRegistered = false;
-    private boolean gnssCallbackRegistered = false;
+    private SpeedCameraManager.CameraAlert activeCameraAlert;
 
-    private final Runnable backgroundWatchdogUpdater = new Runnable() {
-        @Override
-        public void run() {
-            if (isAccSleeping) return;
-            recomputeUnifiedSpeedAndWatchdog();
-            long now = SystemClock.elapsedRealtime();
-            if (now - lastWatchdogThermalCheckMs >= 5000L) {
-                lastWatchdogThermalCheckMs = now;
-                int tempC = readCpuTempC();
-                if (tempC > 0) {
-                    lastCpuTempC = tempC;
-                    evaluateAdaptiveCpuCooling(tempC);
-                }
-            }
-            handler.postDelayed(this, 1000L);
-        }
-    };
+    private final Runnable attachServiceRetry = this::attachToBackgroundService;
 
     private final BroadcastReceiver screenWakeReceiver = new BroadcastReceiver() {
         @Override
@@ -135,55 +116,28 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
             String act = intent.getAction();
             if (Intent.ACTION_SCREEN_OFF.equals(act)) {
                 isAccSleeping = true;
-                handler.removeCallbacks(backgroundWatchdogUpdater);
-                stopLocationUpdates();
+                CockpitForegroundService.setUiObserver(null);
                 CockpitForegroundService.stopOnSleep(MainActivity.this);
-                CarMediaListenerService.pauseAllActiveOnSleep(MainActivity.this);
-                if (obdManager != null) obdManager.onAccSleep();
-                if (tripLogger != null) tripLogger.close();
             } else if (Intent.ACTION_SCREEN_ON.equals(act) || Intent.ACTION_USER_PRESENT.equals(act)) {
                 isAccSleeping = false;
                 userManuallyOpenedDvr = false;
-                a72ParkedByThermal = null;
                 CockpitForegroundService.startIfNeeded(MainActivity.this);
-                startLocationUpdates();
-                startBackgroundWatchdog();
-                evaluateAdaptiveCpuCooling(readCpuTempC());
+                CockpitForegroundService svc = CockpitForegroundService.getInstance();
+                if (svc != null) svc.onAccWakeFromActivity();
+                attachToBackgroundService();
                 CarMediaListenerService.ensurePermissionAndBind(MainActivity.this);
                 triggerManagedDvrAutostart(true);
-                if (obdManager != null) {
-                    handler.postDelayed(() -> {
-                        if (obdManager != null && !isAccSleeping) obdManager.onAccWake();
-                    }, 3500L);
-                }
             }
         }
     };
 
-    // Live Blue ELM327 v1.5 OBD-II Fuel Computer + TCP bridge (127.0.0.1:35000)
+    // References to live background service subsystems (owned by CockpitForegroundService!)
     private ObdBridgeManager obdManager;
     private ObdBridgeManager.ObdData latestObdData;
-    private boolean obdEcuReady = false;
-    private int obdRpm = 0;
-    private int obdEcuSpeedKmh = 0;
-    private boolean lastHeadlampOn = false;
-    private boolean lastHandbrakeOn = false;
-    private int lastCpuTempC = 0;
-
-    // v2.0 Modules: Safe City Speed Cameras, Point B Routing, On-Device Offline Maps, Silent Trip Logger
     private SpeedCameraManager speedCameraManager;
     private RouteManager routeManager;
     private OfflineMapUpdater offlineMapUpdater;
     private TripLogger tripLogger;
-
-    // GPS Trip Computer state
-    private double tripDistanceMeters = 0.0;
-    private long tripStartElapsedMs = 0L;
-    private int tripMaxSpeedKmh = 0;
-    private int satUsedCount = 0;
-    private int altitudeMeters = -9999;
-    private Location lastTripLocation = null;
-    private int gpsMoveStreak = 0;
 
     // Pure native Canvas Map (with offline disk cache + auto-night + cameras + route!)
     private LinearLayout topRowContainer;
@@ -198,8 +152,6 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
     private TextView tvCameraBanner;
     private TextView tvRouteBanner;
     private TextView tvGpsPill;
-    private LocationManager locationManager;
-    private GnssStatus.Callback gnssCallback;
     private int currentSpeedKmh = 0;
 
     // Dock Bluetooth live badge
@@ -339,51 +291,32 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        CrashHandler.install(this);
         // Allow sharing exported CSV trip logs via file:// URI on Android 8 without FileProvider overhead
         StrictMode.setVmPolicy(new StrictMode.VmPolicy.Builder().build());
 
         prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         selectedMediaTab = prefs.getString(KEY_MEDIA_TAB, TAB_YANDEX);
-        tripStartElapsedMs = SystemClock.elapsedRealtime();
         String pairedPhone = ObdBridgeManager.readLastPhoneNameFromBtConf();
         if (!pairedPhone.isEmpty()) {
             btDeviceName = pairedPhone;
         }
 
-        speedCameraManager = new SpeedCameraManager(this);
-        routeManager = new RouteManager(this);
         offlineMapUpdater = new OfflineMapUpdater(this);
-        tripLogger = new TripLogger(this);
-
         setContentView(buildRootLayout());
         requestPermissionsIfNeeded();
         CockpitForegroundService.startIfNeeded(this);
         applyBootSwappinessAsync();
         CarMediaListenerService.ensurePermissionAndBind(this);
-        startBackgroundWatchdog();
 
         if (mapView != null) {
-            mapView.setCameras(speedCameraManager.getCameras());
-            RouteManager.ActiveRoute savedRoute = routeManager.getActiveRoute();
-            if (savedRoute != null) {
-                mapView.setRoutePoints(savedRoute.points);
-            }
-            updateRouteBanner();
+            mapView.setAutoZoomBySpeed(prefs.getBoolean(KEY_AUTO_ZOOM, false));
             mapView.setOnMapLongPressListener(this::showLongPressPointBDialog);
         }
-        routeManager.setRouteChangeListener(route -> {
-            if (mapView != null) {
-                mapView.setRoutePoints(route != null ? route.points : null);
-            }
-            updateRouteBanner();
-        });
+        attachToBackgroundService();
 
-        String savedMac = prefs.getString(KEY_OBD_MAC, ObdBridgeManager.DEFAULT_OBD_MAC);
-        obdManager = new ObdBridgeManager(this, savedMac, this::onObdUpdated);
-        obdManager.start();
-
-        // Register persistent screen sleep/wake receiver to handle BOTH cold boot AND ACC sleep/wake cycles!
+        // Register screen sleep/wake receiver to coordinate UI & managed DVR autostart
         try {
             IntentFilter wakeFilter = new IntentFilter();
             wakeFilter.addAction(Intent.ACTION_SCREEN_OFF);
@@ -394,6 +327,26 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
 
         // Managed DVR ("Стражи безопасности") autostart + guaranteed auto-minimize on boot & ACC wake!
         triggerManagedDvrAutostart(false);
+    }
+
+    private void attachToBackgroundService() {
+        handler.removeCallbacks(attachServiceRetry);
+        CockpitForegroundService svc = CockpitForegroundService.getInstance();
+        if (svc == null) {
+            if (!isAccSleeping) {
+                handler.postDelayed(attachServiceRetry, 150L);
+            }
+            return;
+        }
+        speedCameraManager = svc.getSpeedCameraManager();
+        routeManager = svc.getRouteManager();
+        tripLogger = svc.getTripLogger();
+        obdManager = svc.getObdManager();
+        refreshCamerasOnMap();
+        updateRouteBanner();
+        if (activityResumed) {
+            CockpitForegroundService.setUiObserver(this);
+        }
     }
 
     private long lastDvrAutoCycleMs = 0L;
@@ -429,13 +382,6 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
     private void markUserExternalAppLaunch() {
         lastUserExternalLaunchMs = SystemClock.elapsedRealtime();
         wakeAutoMinimizeUntilMs = 0L;
-    }
-
-    private void startBackgroundWatchdog() {
-        handler.removeCallbacks(backgroundWatchdogUpdater);
-        if (!isAccSleeping) {
-            handler.postDelayed(backgroundWatchdogUpdater, 1000L);
-        }
     }
 
     private void scheduleWakeDvrAutoMinimize() {
@@ -485,7 +431,6 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
                 Process p = Runtime.getRuntime().exec(new String[]{"su", "0", "sh", "-c", bootCmd});
                 p.waitFor();
             } catch (Throwable ignored) {}
-            evaluateAdaptiveCpuCooling(readCpuTempC());
             ensureHomeWifiStaticIp();
         }).start();
     }
@@ -500,60 +445,6 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
                 p.waitFor();
             } catch (Throwable ignored) {}
         }, "KC97-WifiAdb").start();
-    }
-
-    /**
-     * Smart Temperature-Adaptive MT6797 Helio X20 Thermal Governor (with 65°C / 56°C hysteresis):
-     * - While CPU < 65°C (cold boot / normal driving): ALL 10 cores (including 2x Cortex-A72 @ 2.31 GHz) stay
-     *   ENABLED so Yandex Music, Spotify & Navigator launch 2.5x faster (~3s) without "Закрыть / Подождать" ANR!
-     * - Once CPU >= 65°C: automatically parks Cluster 2 (2x Cortex-A72) and caps SoC power at 2966 mW so the
-     *   fanless dashboard never climbs to 85-91°C, re-enabling A72 once cooled to <= 56°C.
-     */
-    private void evaluateAdaptiveCpuCooling(int tempC) {
-        if (tempC <= 0) return;
-        boolean smartCool = prefs == null || prefs.getBoolean(KEY_COOL_CPU, true);
-        if (!smartCool) {
-            if (a72ParkedByThermal == null || a72ParkedByThermal) {
-                a72ParkedByThermal = false;
-                Log.i("KC97_CPU", "Smart cooling OFF -> all 10 cores enabled (temp=" + tempC + "C)");
-                setA72CoresParkedAsync(false);
-            }
-            return;
-        }
-        if (tempC >= 65) {
-            if (a72ParkedByThermal == null || !a72ParkedByThermal) {
-                a72ParkedByThermal = true;
-                Log.i("KC97_CPU", "CPU reached " + tempC + "C (>=65C) -> parking 2x Cortex-A72 cores (2966mW cap)");
-                setA72CoresParkedAsync(true);
-            }
-        } else if (tempC <= 56 || a72ParkedByThermal == null) {
-            if (a72ParkedByThermal == null || a72ParkedByThermal) {
-                a72ParkedByThermal = false;
-                Log.i("KC97_CPU", "CPU cooled to " + tempC + "C (<=56C) -> enabling all 10 cores");
-                setA72CoresParkedAsync(false);
-            }
-        }
-    }
-
-    private void setA72CoresParkedAsync(final boolean parkA72) {
-        new Thread(() -> {
-            try {
-                String cmd = parkA72
-                        ? ("echo '2 0' > /proc/ppm/policy/userlimit_max_cpu_core 2>/dev/null; "
-                        + "echo 2966 > /proc/ppm/policy/thermal_limit 2>/dev/null; "
-                        + "echo 0 > /proc/hps/rush_boost_enabled 2>/dev/null; "
-                        + "echo 0 > /proc/hps/input_boost_enabled 2>/dev/null; "
-                        + "echo 0 > /sys/devices/system/cpu/cpu8/online 2>/dev/null; "
-                        + "echo 0 > /sys/devices/system/cpu/cpu9/online 2>/dev/null")
-                        : ("echo '2 -1' > /proc/ppm/policy/userlimit_max_cpu_core 2>/dev/null; "
-                        + "echo 0 > /proc/ppm/policy/thermal_limit 2>/dev/null; "
-                        + "echo 1 > /proc/hps/input_boost_enabled 2>/dev/null; "
-                        + "echo 1 > /sys/devices/system/cpu/cpu8/online 2>/dev/null; "
-                        + "echo 1 > /sys/devices/system/cpu/cpu9/online 2>/dev/null");
-                Process p = Runtime.getRuntime().exec(new String[]{"su", "0", "sh", "-c", cmd});
-                p.waitFor();
-            } catch (Throwable ignored) {}
-        }, "KC97-CpuCool").start();
     }
 
     /**
@@ -930,6 +821,20 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         tvFuelInstant.getPaint().setFakeBoldText(true);
         tvFuelInstant.setSingleLine(true);
         fuelRow1.addView(tvFuelInstant);
+
+        tvCheckEngineBadge = new TextView(this);
+        tvCheckEngineBadge.setText("⚠ Check");
+        tvCheckEngineBadge.setTextColor(Color.parseColor("#FDE047"));
+        tvCheckEngineBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        tvCheckEngineBadge.getPaint().setFakeBoldText(true);
+        tvCheckEngineBadge.setPadding(dp(7), dp(3), dp(7), dp(3));
+        tvCheckEngineBadge.setBackground(makeCardDrawable("#4A2508", "#F59E0B", 9));
+        tvCheckEngineBadge.setVisibility(View.GONE);
+        tvCheckEngineBadge.setOnClickListener(v -> launchPackageOrToast("com.ovz.carscanner", "Car Scanner"));
+        LinearLayout.LayoutParams chkLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        chkLp.leftMargin = dp(6);
+        fuelRow1.addView(tvCheckEngineBadge, chkLp);
         fuelBox.addView(fuelRow1);
 
         // Row 2: Large Average Fuel (+2sp -> 22sp!) + Distance/Liters (17sp)
@@ -1051,10 +956,11 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         topLeftLp.topMargin = dp(12);
         card.addView(mapTopActionsRow, topLeftLp);
 
-        // Top-center HUD Camera Alert Banner (hidden until within 420m of a camera!)
+        // Top-center HUD Camera Alert Banner (tap to report "Камеры здесь нет"!)
         tvCameraBanner = makeOverlayPill("📷 Камера 60 • 300 м", "#E63B1219", "#EF4444", "#FFFFFF");
         tvCameraBanner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         tvCameraBanner.setVisibility(View.GONE);
+        tvCameraBanner.setOnClickListener(v -> showIgnoreCameraDialog());
         FrameLayout.LayoutParams camBanLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         camBanLp.topMargin = dp(56);
@@ -1695,48 +1601,39 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
 
     private void updateClockTempVol() {
         updateVolumeBadge();
-
-        int tempC = readCpuTempC();
+        CockpitForegroundService svc = CockpitForegroundService.getInstance();
+        int tempC = (svc != null && svc.getLastCpuTempC() > 0)
+                ? svc.getLastCpuTempC()
+                : CockpitForegroundService.readCpuTempC();
         if (tempC > 0) {
-            lastCpuTempC = tempC;
-            evaluateAdaptiveCpuCooling(tempC);
-            tvTemp.setText("CPU " + tempC + "°C");
-            if (tempC >= 75) {
-                tvTemp.setTextColor(Color.parseColor("#FB7185"));
-                tvTemp.setBackground(makeCardDrawable("#3B1219", "#E11D48", 10));
-            } else if (tempC >= 65) {
-                tvTemp.setTextColor(Color.parseColor("#FBBF24"));
-                tvTemp.setBackground(makeCardDrawable("#36260B", "#D97706", 10));
-            } else {
-                tvTemp.setTextColor(Color.parseColor("#34D399"));
-                tvTemp.setBackground(makeCardDrawable("#0F2420", "#1E4D40", 10));
-            }
+            onCpuTempUpdated(tempC);
+        }
+    }
+
+    @Override
+    public void onCpuTempUpdated(int tempC) {
+        if (tvTemp == null || tempC <= 0) return;
+        tvTemp.setText("CPU " + tempC + "°C");
+        if (tempC >= 75) {
+            tvTemp.setTextColor(Color.parseColor("#FB7185"));
+            tvTemp.setBackground(makeCardDrawable("#3B1219", "#E11D48", 10));
+        } else if (tempC >= 65) {
+            tvTemp.setTextColor(Color.parseColor("#FBBF24"));
+            tvTemp.setBackground(makeCardDrawable("#36260B", "#D97706", 10));
+        } else {
+            tvTemp.setTextColor(Color.parseColor("#34D399"));
+            tvTemp.setBackground(makeCardDrawable("#0F2420", "#1E4D40", 10));
         }
     }
 
     private void updateTripUi() {
-        String altStr = altitudeMeters > -1000 ? (altitudeMeters + " м") : "— м";
+        CockpitForegroundService svc = CockpitForegroundService.getInstance();
+        int sats = svc != null ? svc.getSatUsedCount() : 0;
+        int alt = svc != null ? svc.getAltitudeMeters() : -9999;
+        int maxSpd = svc != null ? svc.getTripMaxSpeedKmh() : 0;
+        String altStr = alt > -1000 ? (alt + " м") : "— м";
         tvGpsMeta.setText(String.format(Locale.US, "🛰 %d спутн.  •  высота %s  •  макс %d",
-                satUsedCount, altStr, tripMaxSpeedKmh));
-    }
-
-    private int readCpuTempC() {
-        try (BufferedReader br = new BufferedReader(new FileReader("/sys/class/thermal/thermal_zone1/temp"))) {
-            String line = br.readLine();
-            if (line != null) {
-                int raw = Integer.parseInt(line.trim());
-                return raw > 1000 ? raw / 1000 : raw;
-            }
-        } catch (Throwable ignored) {}
-        return -1;
-    }
-
-    private int readHandbrakeGpio() {
-        try (BufferedReader br = new BufferedReader(new FileReader("/sys/devices/virtual/kte/kte_hand_brake/hand_brake_status"))) {
-            String line = br.readLine();
-            if (line != null) return Integer.parseInt(line.trim());
-        } catch (Throwable ignored) {}
-        return 0;
+                sats, altStr, maxSpd));
     }
 
     private void applyAutoNightMode(boolean headlightsOn) {
@@ -1753,7 +1650,7 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
 
     private void updateCarSensors() {
         int lamp = 0, rev = 0, btStat = 0;
-        int brake = readHandbrakeGpio();
+        int brake = CockpitForegroundService.readHandbrakeGpio();
         try {
             lamp = Settings.System.getInt(getContentResolver(), "Headlamp", 0);
             rev = Settings.System.getInt(getContentResolver(), "backcar_satus", 0);
@@ -1763,8 +1660,6 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         boolean headlights = (lamp != 0) || previewHeadlights;
         boolean handbrake = (brake != 0);
         boolean reverse = (rev != 0);
-        lastHeadlampOn = headlights;
-        lastHandbrakeOn = handbrake;
         if (btStat == 1) btConnected = true;
 
         carStatusView.updateState(headlights, handbrake, reverse, currentSpeedKmh);
@@ -1880,124 +1775,21 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQ_PERMS) {
-            startLocationUpdates();
+            CockpitForegroundService svc = CockpitForegroundService.getInstance();
+            if (svc != null) svc.ensureLocationStartedAfterPermission();
         }
     }
 
-    @SuppressLint("MissingPermission")
-    private void startLocationUpdates() {
-        if (isAccSleeping) return;
-        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return;
-        if (locationManager == null) locationManager = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
-        if (locationManager == null) return;
-        try {
-            if (!locationUpdatesRegistered) {
-                // Subscribe unconditionally (even if GPS is currently disabled in Settings) so fixes & onProviderEnabled
-                // arrive immediately as soon as the user turns Location ON!
-                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, this);
-                locationUpdatesRegistered = true;
-            }
-            if (!gnssCallbackRegistered) {
-                try {
-                    if (gnssCallback == null) {
-                        gnssCallback = new GnssStatus.Callback() {
-                            @Override
-                            public void onSatelliteStatusChanged(GnssStatus status) {
-                                int used = 0;
-                                int total = status.getSatelliteCount();
-                                for (int i = 0; i < total; i++) {
-                                    if (status.usedInFix(i)) used++;
-                                }
-                                satUsedCount = used > 0 ? used : total;
-                                if (activityResumed) {
-                                    handler.post(() -> updateTripUi());
-                                }
-                            }
-                        };
-                    }
-                    locationManager.registerGnssStatusCallback(gnssCallback);
-                    gnssCallbackRegistered = true;
-                } catch (Throwable ignored) {}
-            }
-
-            if (mapView != null && !mapView.hasFix()) {
-                Location loc = locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER);
-                if (loc == null) loc = locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
-                if (loc != null) {
-                    long ageMs = loc.getElapsedRealtimeNanos() > 0L
-                            ? (SystemClock.elapsedRealtimeNanos() - loc.getElapsedRealtimeNanos()) / 1_000_000L
-                            : Long.MAX_VALUE;
-                    if (LocationManager.GPS_PROVIDER.equals(loc.getProvider()) && ageMs >= 0L && ageMs <= 4000L) {
-                        onLocationChanged(loc);
-                    } else {
-                        // Stale or coarse cached location: pan initial map viewport ONLY without faking a live GPS fix!
-                        mapView.setInitialPreviewCenter(loc.getLatitude(), loc.getLongitude());
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-            locationUpdatesRegistered = false;
-        }
-    }
-
-    private void stopLocationUpdates() {
-        if (locationManager != null) {
-            if (locationUpdatesRegistered) {
-                try { locationManager.removeUpdates(this); } catch (Throwable ignored) {}
-            }
-            if (gnssCallbackRegistered && gnssCallback != null) {
-                try { locationManager.unregisterGnssStatusCallback(gnssCallback); } catch (Throwable ignored) {}
-            }
-        }
-        locationUpdatesRegistered = false;
-        gnssCallbackRegistered = false;
-        lastGpsFixElapsedMs = 0L;
-        lastFilteredGpsSpeedKmh = 0;
-        gpsMoveStreak = 0;
-    }
-
-    /**
-     * Unified GPS + OBD 010D speed fusion & 3.5s signal freshness watchdog:
-     * - While GPS & ECU are both live: uses precise GPS speed with 010D==0 stationary lock.
-     * - Inside tunnels / underpasses (GPS stale >3.5s, ECU live): seamlessly switches speedometer to live OBD 010D
-     *   and marks GPS pill "◌ Тоннель • OBD", clearing any stale camera banner.
-     * - When all speed sources drop (>3.5s): clears frozen speed to "—" and shows "◌ Поиск GPS…".
-     */
-    private void recomputeUnifiedSpeedAndWatchdog() {
-        long now = SystemClock.elapsedRealtime();
-        boolean gpsFresh = lastGpsFixElapsedMs > 0L && (now - lastGpsFixElapsedMs) <= 3500L;
-        boolean obdFresh = obdEcuReady && lastObdSpeedElapsedMs > 0L && (now - lastObdSpeedElapsedMs) <= 3500L;
-
-        int spd;
-        boolean hasLiveSpeed = true;
-        if (obdFresh) {
-            hadAnySpeedSource = true;
-            if (obdEcuSpeedKmh == 0) {
-                spd = 0;
-                gpsMoveStreak = 0;
-                lastFilteredGpsSpeedKmh = 0;
-            } else if (gpsFresh && lastFilteredGpsSpeedKmh >= 3
-                    && Math.abs(lastFilteredGpsSpeedKmh - obdEcuSpeedKmh) <= 8) {
-                spd = lastFilteredGpsSpeedKmh;
-            } else {
-                spd = obdEcuSpeedKmh;
-            }
-        } else if (gpsFresh) {
-            hadAnySpeedSource = true;
-            spd = lastFilteredGpsSpeedKmh;
-        } else {
-            spd = 0;
-            gpsMoveStreak = 0;
-            lastFilteredGpsSpeedKmh = 0;
-            hasLiveSpeed = !hadAnySpeedSource;
-        }
-
+    @Override
+    public void onTelemetryTick() {
+        CockpitForegroundService svc = CockpitForegroundService.getInstance();
+        if (svc == null) return;
+        int spd = svc.getCurrentSpeedKmh();
         boolean speedChanged = (spd != currentSpeedKmh);
         currentSpeedKmh = spd;
-        if (spd > tripMaxSpeedKmh) tripMaxSpeedKmh = spd;
 
         if (tvSpeed != null) {
-            String wanted = hasLiveSpeed ? String.valueOf(spd) : "—";
+            String wanted = svc.isHasLiveSpeed() ? String.valueOf(spd) : "—";
             if (!wanted.equals(tvSpeed.getText().toString())) {
                 tvSpeed.setText(wanted);
             }
@@ -2005,140 +1797,46 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         if (speedChanged && activityResumed) {
             updateCarSensors();
         }
-
-        if (!gpsFresh) {
-            if (tvGpsPill != null) {
-                String lostTxt = obdFresh ? "◌ Тоннель • OBD" : "◌ Поиск GPS…";
+        if (tvGpsPill != null) {
+            if (!svc.isGpsFresh()) {
+                String lostTxt = svc.isObdFresh() ? "◌ Тоннель • OBD" : "◌ Поиск GPS…";
                 if (!lostTxt.equals(tvGpsPill.getText().toString())) {
                     tvGpsPill.setText(lostTxt);
                     tvGpsPill.setTextColor(Color.parseColor("#FBBF24"));
                 }
-            }
-            if (tvCameraBanner != null && tvCameraBanner.getVisibility() == View.VISIBLE) {
-                updateCameraBanner(null);
-            }
-        } else if (tvGpsPill != null && !"● GPS OK".equals(tvGpsPill.getText().toString())) {
-            tvGpsPill.setText("● GPS OK");
-            tvGpsPill.setTextColor(Color.parseColor("#4ADE80"));
-        }
-    }
-
-    @Override
-    public void onLocationChanged(Location location) {
-        if (location == null || isAccSleeping) return;
-        boolean isGps = LocationManager.GPS_PROVIDER.equals(location.getProvider());
-        long ageMs = location.getElapsedRealtimeNanos() > 0L
-                ? (SystemClock.elapsedRealtimeNanos() - location.getElapsedRealtimeNanos()) / 1_000_000L
-                : 0L;
-        if (!isGps || ageMs > 4500L) {
-            if (mapView != null && !mapView.hasFix()) {
-                mapView.setInitialPreviewCenter(location.getLatitude(), location.getLongitude());
-            }
-            return;
-        }
-
-        lastGpsFixElapsedMs = SystemClock.elapsedRealtime();
-        hadAnySpeedSource = true;
-
-        float rawExactGpsKmh = location.hasSpeed() ? (location.getSpeed() * 3.6f) : 0f;
-        int rawGpsSpd = Math.round(rawExactGpsKmh);
-        float acc = location.hasAccuracy() ? location.getAccuracy() : 99f;
-
-        if (obdEcuReady && obdEcuSpeedKmh == 0) {
-            gpsMoveStreak = 0;
-            lastFilteredGpsSpeedKmh = 0;
-        } else if (obdEcuReady) {
-            gpsMoveStreak = 3;
-            lastFilteredGpsSpeedKmh = (acc < 25f) ? rawGpsSpd : obdEcuSpeedKmh;
-        } else {
-            // Pre-ECU morning warmup / ignition OFF: strict 3-fix GPS stationary deadband so roof multipath never shows 5 km/h
-            if (lastFilteredGpsSpeedKmh == 0) {
-                if (rawGpsSpd >= 14 && acc < 16f) {
-                    gpsMoveStreak = 3;
-                    lastFilteredGpsSpeedKmh = rawGpsSpd;
-                } else if (rawGpsSpd >= 8 && acc < 20f) {
-                    gpsMoveStreak++;
-                    lastFilteredGpsSpeedKmh = (gpsMoveStreak >= 3) ? rawGpsSpd : 0;
-                } else {
-                    gpsMoveStreak = 0;
-                    lastFilteredGpsSpeedKmh = 0;
-                }
-            } else {
-                if (rawGpsSpd < 5) {
-                    gpsMoveStreak = 0;
-                    lastFilteredGpsSpeedKmh = 0;
-                } else {
-                    lastFilteredGpsSpeedKmh = rawGpsSpd;
-                }
+            } else if (!"● GPS OK".equals(tvGpsPill.getText().toString())) {
+                tvGpsPill.setText("● GPS OK");
+                tvGpsPill.setTextColor(Color.parseColor("#4ADE80"));
             }
         }
-
-        recomputeUnifiedSpeedAndWatchdog();
-        int spd = currentSpeedKmh;
-
-        if (location.hasAltitude()) {
-            altitudeMeters = (int) Math.round(location.getAltitude());
-        }
-
-        // Accumulate trip distance accurately (ignore GPS jitter when parked) & feed ObdBridgeManager for exact odometer!
-        float stepMeters = 0f;
-        if (lastTripLocation != null && acc < 35f) {
-            float d = lastTripLocation.distanceTo(location);
-            if (spd >= 5 && d > 1.8f && d < 500f) {
-                tripDistanceMeters += d;
-                stepMeters = d;
-            }
-        }
-        if (acc < 40f) {
-            lastTripLocation = location;
-        }
-        if (obdManager != null) {
-            obdManager.onGpsSample(rawExactGpsKmh, acc, stepMeters);
-        }
-
         if (activityResumed) {
             updateTripUi();
-            updateCarSensors();
         }
+    }
 
+    @Override
+    public void onGpsPosition(double lat, double lon, boolean hasBearing, float bearing, int speedKmh, boolean isRealFix) {
+        if (mapView == null) return;
+        if (isRealFix) {
+            mapView.updateGps(lat, lon, hasBearing, bearing, speedKmh);
+        } else {
+            mapView.setInitialPreviewCenter(lat, lon);
+        }
+    }
+
+    @Override
+    public void onCameraAlert(SpeedCameraManager.CameraAlert alert) {
+        updateCameraBanner(alert);
+    }
+
+    @Override
+    public void onRouteChanged(RouteManager.ActiveRoute route) {
         if (mapView != null) {
-            mapView.updateGps(location.getLatitude(), location.getLongitude(),
-                    location.hasBearing(), location.getBearing(), spd);
+            mapView.setRoutePoints(route != null ? route.points : null);
         }
-        if (routeManager != null) {
-            routeManager.updateProgress(location.getLatitude(), location.getLongitude());
-            updateRouteBanner();
-        }
-        if (speedCameraManager != null) {
-            float brg = location.hasBearing() ? location.getBearing() : (mapView != null ? mapView.getCarBearing() : 0f);
-            SpeedCameraManager.CameraAlert alert = speedCameraManager.evaluate(
-                    location.getLatitude(), location.getLongitude(), brg, spd);
-            updateCameraBanner(alert);
-        }
-        if (tripLogger != null) {
-            tripLogger.recordSample(location.getLatitude(), location.getLongitude(), spd,
-                    latestObdData, lastHeadlampOn, lastHandbrakeOn, lastCpuTempC);
-        }
+        updateRouteBanner();
     }
 
-    @Override public void onStatusChanged(String provider, int status, Bundle extras) {}
-
-    @Override
-    public void onProviderEnabled(String provider) {
-        if (LocationManager.GPS_PROVIDER.equals(provider)) {
-            locationUpdatesRegistered = false;
-            startLocationUpdates();
-            recomputeUnifiedSpeedAndWatchdog();
-        }
-    }
-
-    @Override
-    public void onProviderDisabled(String provider) {
-        if (LocationManager.GPS_PROVIDER.equals(provider)) {
-            lastGpsFixElapsedMs = 0L;
-            recomputeUnifiedSpeedAndWatchdog();
-        }
-    }
     @Override public void onMediaUpdated() { refreshMediaUi(); }
 
     @Override
@@ -2148,7 +1846,7 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         activityResumed = true;
         cancelWakeAutoMinimize();
         CockpitForegroundService.startIfNeeded(this);
-        if (obdManager != null) obdManager.onActivityResumed();
+        attachToBackgroundService();
         CarMediaListenerService.setUiListener(this);
         CarMediaListenerService.ensurePermissionAndBind(this);
 
@@ -2174,15 +1872,13 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         updateClockTempVol();
         updateTripUi();
         updateCarSensors();
-        recomputeUnifiedSpeedAndWatchdog();
+        onTelemetryTick();
         handler.removeCallbacks(periodicUpdater);
         handler.postDelayed(periodicUpdater, 5000);
-        startBackgroundWatchdog();
         try {
             getContentResolver().registerContentObserver(Settings.System.getUriFor("Headlamp"), false, sysSettingsObserver);
             getContentResolver().registerContentObserver(Settings.System.getUriFor("backcar_satus"), false, sysSettingsObserver);
         } catch (Throwable ignored) {}
-        startLocationUpdates();
         if (mapView != null) mapView.setPaused(false);
     }
 
@@ -2190,59 +1886,172 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
     protected void onPause() {
         super.onPause();
         activityResumed = false;
-        if (obdManager != null) obdManager.persistStatsNow();
-        if (tripLogger != null) tripLogger.flush();
+        handler.removeCallbacks(attachServiceRetry);
+        CockpitForegroundService.setUiObserver(null);
+        CockpitForegroundService svc = CockpitForegroundService.getInstance();
+        if (svc != null) svc.persistOnActivityPause();
         CarMediaListenerService.setUiListener(null);
         try { unregisterReceiver(btMusicReceiver); } catch (Throwable ignored) {}
         try { unregisterReceiver(volumeReceiver); } catch (Throwable ignored) {}
         handler.removeCallbacks(periodicUpdater);
         try { getContentResolver().unregisterContentObserver(sysSettingsObserver); } catch (Throwable ignored) {}
-        // NOTE (v3.3): Keep LocationManager & backgroundWatchdogUpdater active while ACC is ON so SpeedCam
-        // Russian voice alerts ("Алиса"), GPS+OBD odometer fusion, CSV coordinates, and 65°C adaptive CPU
-        // thermal protection continue working smoothly underneath Yandex Navigator / YouTube!
+        // NOTE (v4.0): CockpitForegroundService independently keeps GPS, SpeedCam voice, vehicle health
+        // alerts (>=108°C), OBD odometer, CSV logger, and 65°C CPU cooling running in background!
         if (mapView != null) mapView.setPaused(true);
     }
 
+    /** Clean 4-category Settings Hub replacing the legacy flat 20-item OBD menu. */
     private void showFuelSettingsDialog() {
-        if (obdManager == null) return;
-        int logCount = tripLogger != null ? tripLogger.getLogFileCount() : 0;
-        boolean autoDvr = prefs == null || prefs.getBoolean(KEY_AUTO_DVR, true);
-        boolean carOnRight = prefs == null || prefs.getBoolean(KEY_RHD_SWAP, true);
-        boolean coolCpu = prefs == null || prefs.getBoolean(KEY_COOL_CPU, true);
-        boolean wifiAdb = prefs != null && prefs.getBoolean(KEY_WIFI_ADB, false);
-        String homeSsid = prefs != null ? prefs.getString(KEY_HOME_WIFI_SSID, "").trim() : "";
-        String homeIp = prefs != null ? prefs.getString(KEY_HOME_WIFI_IP, "").trim() : "";
+        attachToBackgroundService();
+        String ver = OtaUpdater.getInstalledVersionName(this);
+        String[] categories = {
+                "🚗 Авто, OBD, Расход и Поездки",
+                "📷 Камеры, Голос и Офлайн-карта",
+                "🖥 Интерфейс, Тревоги авто и Охлаждение",
+                "🛠 Система, Диагностика, Бэкап и OTA"
+        };
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("⚙ Настройки KC97 Cockpit v" + ver)
+                .setItems(categories, (d, which) -> {
+                    if (which == 0) showObdAndFuelMenu();
+                    else if (which == 1) showCamerasAndMapsDialog();
+                    else if (which == 2) showInterfaceAndAutomationMenu();
+                    else showSystemAndDiagnosticsMenu();
+                })
+                .setNegativeButton("Закрыть", null)
+                .show();
+    }
+
+    private void showObdAndFuelMenu() {
+        if (obdManager == null) {
+            Toast.makeText(this, "Фоновый сервис OBD ещё запускается…", Toast.LENGTH_SHORT).show();
+            return;
+        }
         String savedMac = prefs != null ? prefs.getString(KEY_OBD_MAC, "").trim() : "";
         String liveMac = obdManager.getObdMac();
         String macLabel = !savedMac.isEmpty() ? savedMac : (!liveMac.isEmpty() ? ("Авто (" + liveMac + ")") : "Авто (из Bluetooth)");
-        String wifiLabel = (!homeSsid.isEmpty() && !homeIp.isEmpty()) ? (homeSsid + " → " + homeIp) : "DHCP (авто)";
-        final int trimPct = obdManager.getFuelTrimPct();
-        final String[] items = {
-                "↔ Руль: " + (carOnRight ? "ПРАВЫЙ (Машина справа, Карта слева)" : "ЛЕВЫЙ (Машина слева, Карта справа)"),
-                "❄️ Умное охлаждение CPU (авто от 65°C): " + (coolCpu ? "ВКЛ" : "ВЫКЛ"),
-                "📤 Экспорт логов поездки (CSV, файлов: " + logCount + ")",
+        int trimPct = obdManager.getFuelTrimPct();
+        ObdBridgeManager.ObdData d = latestObdData;
+        String checkLabel = (d != null && d.milOn)
+                ? ("🔧 Car Scanner — ⚠ Check Engine (" + d.dtcCount + " ош.)")
+                : "🔧 Открыть Car Scanner (127.0.0.1:35000)";
+        String[] items = {
+                "📊 Поездки: Сегодня / Неделя / Месяц (км, л, сомы)",
                 "🔌 Переподключить OBD (ELM327)",
-                "🎥 Автозапуск «Стражей» + свернуть: " + (autoDvr ? "ВКЛ" : "ВЫКЛ"),
-                "🔄 Сбросить статистику расхода (км и литры)",
+                checkLabel,
                 "🎯 Поправка расхода: " + formatTrim(trimPct) + " (кривая VE K20A)",
                 "⛽ Калибровка по заправке «до полного»",
-                "🔧 Открыть Car Scanner (127.0.0.1:35000)",
-                "🔑 Wi-Fi ADB (порт 5555): " + (wifiAdb ? "ВКЛ" : "ВЫКЛ"),
-                "📶 Домашний Wi-Fi IP: " + wifiLabel,
+                String.format(Locale.US, "⚙ Объём двигателя: %.1f л", obdManager.getEngineVolL()),
                 "🔵 OBD адаптер MAC: " + macLabel,
-                "Объём двигателя: 1.5 л",
-                "Объём двигателя: 1.6 л",
-                "Объём двигателя: 1.8 л",
-                "Объём двигателя: 2.0 л (Honda K20A)",
-                "Объём двигателя: 2.4 л",
-                "Объём двигателя: 2.5 л",
-                "Объём двигателя: 3.0 л",
-                "Объём двигателя: 3.5 л"
+                "🔄 Сбросить статистику расхода (км и литры)"
         };
-        final float[] vols = {1.5f, 1.6f, 1.8f, 2.0f, 2.4f, 2.5f, 3.0f, 3.5f};
         new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-                .setTitle(String.format(Locale.US, "OBD и Настройки (объём %.1f л, поправка %s)",
-                        obdManager.getEngineVolL(), formatTrim(trimPct)))
+                .setTitle("🚗 Авто, OBD и Расход")
+                .setItems(items, (dialog, which) -> {
+                    if (which == 0) showTripSummaryDialog();
+                    else if (which == 1) {
+                        obdManager.forceReconnect();
+                        Toast.makeText(this, "Переподключение к ELM327…", Toast.LENGTH_SHORT).show();
+                    } else if (which == 2) launchPackageOrToast("com.ovz.carscanner", "Car Scanner");
+                    else if (which == 3) showFuelTrimDialog();
+                    else if (which == 4) showPumpCalibrationDialog();
+                    else if (which == 5) showEngineVolumeDialog();
+                    else if (which == 6) showObdMacConfigDialog();
+                    else if (which == 7) {
+                        obdManager.resetStatistics();
+                        Toast.makeText(this, "Статистика расхода и пробега сброшена", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("Назад", (dg, w) -> showFuelSettingsDialog())
+                .show();
+    }
+
+    private void showEngineVolumeDialog() {
+        if (obdManager == null) return;
+        final float[] vols = {1.5f, 1.6f, 1.8f, 2.0f, 2.4f, 2.5f, 3.0f, 3.5f};
+        String[] labels = {
+                "1.5 л", "1.6 л", "1.8 л", "2.0 л (Honda K20A)",
+                "2.4 л", "2.5 л", "3.0 л", "3.5 л"
+        };
+        int checked = 3;
+        for (int i = 0; i < vols.length; i++) {
+            if (Math.abs(vols[i] - obdManager.getEngineVolL()) < 0.05f) checked = i;
+        }
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("⚙ Объём двигателя")
+                .setSingleChoiceItems(labels, checked, (d, which) -> {
+                    obdManager.setEngineVolL(vols[which]);
+                    Toast.makeText(this, String.format(Locale.US, "Установлен объём %.1f л", vols[which]), Toast.LENGTH_SHORT).show();
+                    d.dismiss();
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void showTripSummaryDialog() {
+        if (tripLogger == null) return;
+        final float pricePerLiter = prefs != null ? prefs.getFloat(KEY_FUEL_PRICE, 74.0f) : 74.0f;
+        Toast.makeText(this, "Считаю сводку по CSV-логам…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            TripLogger.PeriodSummary[] s = tripLogger.computePeriodSummaries();
+            String msg = String.format(Locale.US,
+                    "📅 СЕГОДНЯ (%d поезд.):\n  %.1f км  •  %.2f л  •  ср %.1f л/100  •  ≈%.0f сом\n\n"
+                            + "📆 ЗА 7 ДНЕЙ (%d поезд.):\n  %.1f км  •  %.2f л  •  ср %.1f л/100  •  ≈%.0f сом\n\n"
+                            + "🗓 ЗА 30 ДНЕЙ (%d поезд.):\n  %.1f км  •  %.2f л  •  ср %.1f л/100  •  ≈%.0f сом\n\n"
+                            + "Цена бензина для расчёта: %.1f сом/л",
+                    s[0].trips, s[0].km, s[0].liters, s[0].avgL100(), s[0].liters * pricePerLiter,
+                    s[1].trips, s[1].km, s[1].liters, s[1].avgL100(), s[1].liters * pricePerLiter,
+                    s[2].trips, s[2].km, s[2].liters, s[2].avgL100(), s[2].liters * pricePerLiter,
+                    pricePerLiter);
+            handler.post(() -> new AlertDialog.Builder(MainActivity.this, android.R.style.Theme_Material_Dialog_Alert)
+                    .setTitle("📊 Сводка поездок и затрат")
+                    .setMessage(msg)
+                    .setNeutralButton("Цена бензина", (d, w) -> showFuelPriceDialog())
+                    .setPositiveButton("Закрыть", null)
+                    .show());
+        }, "Trip-Summary").start();
+    }
+
+    private void showFuelPriceDialog() {
+        final EditText input = new EditText(this);
+        input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        input.setText(String.format(Locale.US, "%.1f", prefs != null ? prefs.getFloat(KEY_FUEL_PRICE, 74.0f) : 74.0f));
+        input.setTextColor(Color.WHITE);
+        input.setPadding(dp(16), dp(12), dp(16), dp(12));
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("Цена бензина (сом / литр)")
+                .setView(input)
+                .setPositiveButton("Сохранить", (d, w) -> {
+                    try {
+                        float val = Float.parseFloat(input.getText().toString().trim().replace(',', '.'));
+                        if (val >= 10f && val <= 500f && prefs != null) {
+                            prefs.edit().putFloat(KEY_FUEL_PRICE, val).apply();
+                            showTripSummaryDialog();
+                        }
+                    } catch (Throwable ignored) {}
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void showInterfaceAndAutomationMenu() {
+        boolean carOnRight = prefs == null || prefs.getBoolean(KEY_RHD_SWAP, true);
+        boolean coolCpu = prefs == null || prefs.getBoolean(KEY_COOL_CPU, true);
+        boolean autoDvr = prefs == null || prefs.getBoolean(KEY_AUTO_DVR, true);
+        boolean healthVoice = prefs == null || prefs.getBoolean(KEY_HEALTH_VOICE, true);
+        String homeSsid = prefs != null ? prefs.getString(KEY_HOME_WIFI_SSID, "").trim() : "";
+        String homeIp = prefs != null ? prefs.getString(KEY_HOME_WIFI_IP, "").trim() : "";
+        String wifiLabel = (!homeSsid.isEmpty() && !homeIp.isEmpty()) ? (homeSsid + " → " + homeIp) : "DHCP (авто)";
+        String[] items = {
+                "↔ Руль: " + (carOnRight ? "ПРАВЫЙ (Машина справа, Карта слева)" : "ЛЕВЫЙ (Машина слева, Карта справа)"),
+                "🚨 Голосовые тревоги авто (ОЖ≥108°C / АКБ / ручник): " + (healthVoice ? "ВКЛ" : "ВЫКЛ"),
+                "🔔 Проверить голос тревоги двигателя",
+                "❄️ Умное охлаждение CPU (авто от 65°C): " + (coolCpu ? "ВКЛ" : "ВЫКЛ"),
+                "🎥 Автозапуск «Стражей» + свернуть: " + (autoDvr ? "ВКЛ" : "ВЫКЛ"),
+                "📶 Домашний Wi-Fi IP: " + wifiLabel
+        };
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("🖥 Интерфейс, Тревоги и Охлаждение")
                 .setItems(items, (dialog, which) -> {
                     if (which == 0) {
                         boolean nextSide = !carOnRight;
@@ -2252,54 +2061,181 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
                                 ? "Машина справа (у правого руля), Карта слева"
                                 : "Машина слева, Карта справа", Toast.LENGTH_SHORT).show();
                     } else if (which == 1) {
-                        boolean nextCool = !coolCpu;
-                        prefs.edit().putBoolean(KEY_COOL_CPU, nextCool).apply();
-                        a72ParkedByThermal = null;
-                        evaluateAdaptiveCpuCooling(readCpuTempC());
-                        Toast.makeText(this, nextCool
-                                ? "❄️ Умное охлаждение ВКЛ: 10 ядер до 65°C, авто-отключение A72 выше 65°C"
-                                : "Все 10 ядер включены постоянно", Toast.LENGTH_LONG).show();
+                        boolean nextHv = !healthVoice;
+                        prefs.edit().putBoolean(KEY_HEALTH_VOICE, nextHv).apply();
+                        Toast.makeText(this, nextHv
+                                ? "🚨 Голосовые тревоги (ОЖ≥108°C / АКБ / ручник / Check) ВКЛ"
+                                : "Голосовые тревоги авто ВЫКЛ", Toast.LENGTH_SHORT).show();
                     } else if (which == 2) {
-                        if (tripLogger != null) {
-                            String res = tripLogger.exportAndShareLatest(this);
-                            Toast.makeText(this, res, Toast.LENGTH_LONG).show();
+                        if (speedCameraManager != null) {
+                            speedCameraManager.playCarHealthAlert(
+                                    VehicleHealthMonitor.CLIP_OVERHEAT, "Внимание! Перегрев двигателя!");
                         }
                     } else if (which == 3) {
-                        obdManager.forceReconnect();
-                        Toast.makeText(this, "Переподключение к ELM327…", Toast.LENGTH_SHORT).show();
+                        boolean nextCool = !coolCpu;
+                        prefs.edit().putBoolean(KEY_COOL_CPU, nextCool).apply();
+                        CockpitForegroundService svc = CockpitForegroundService.getInstance();
+                        if (svc != null) svc.onCoolingPreferenceChanged();
+                        Toast.makeText(this, nextCool
+                                ? "❄️ Умное охлаждение ВКЛ: 10 ядер до 65°C, парковка A72 выше 65°C"
+                                : "Все 10 ядер включены постоянно", Toast.LENGTH_LONG).show();
                     } else if (which == 4) {
                         boolean next = !autoDvr;
                         prefs.edit().putBoolean(KEY_AUTO_DVR, next).apply();
                         Toast.makeText(this, next ? "Автозапуск «Стражей» ВКЛ" : "Автозапуск «Стражей» ВЫКЛ", Toast.LENGTH_SHORT).show();
                     } else if (which == 5) {
-                        obdManager.resetStatistics();
-                        Toast.makeText(this, "Статистика расхода и пробега сброшена", Toast.LENGTH_SHORT).show();
-                    } else if (which == 6) {
-                        showFuelTrimDialog();
-                    } else if (which == 7) {
-                        showPumpCalibrationDialog();
-                    } else if (which == 8) {
-                        launchPackageOrToast("com.ovz.carscanner", "Car Scanner");
-                    } else if (which == 9) {
+                        showHomeWifiStaticIpDialog();
+                    }
+                })
+                .setNegativeButton("Назад", (dg, w) -> showFuelSettingsDialog())
+                .show();
+    }
+
+    private void showSystemAndDiagnosticsMenu() {
+        int logCount = tripLogger != null ? tripLogger.getLogFileCount() : 0;
+        int crashCount = CrashHandler.getCrashLogCount(this);
+        boolean wifiAdb = prefs != null && prefs.getBoolean(KEY_WIFI_ADB, false);
+        String[] items = {
+                "🩺 Диагностика всех модулей (живой статус)",
+                "🚀 Проверить обновление с GitHub (OTA)",
+                "💾 Сохранить резервную копию настроек (бэкап)",
+                "♻ Восстановить настройки из бэкапа",
+                "📤 Экспорт логов (CSV: " + logCount + ", сбоев: " + crashCount + ")",
+                "🔑 Wi-Fi ADB (порт 5555): " + (wifiAdb ? "ВКЛ" : "ВЫКЛ")
+        };
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("🛠 Система, Диагностика и Обновления")
+                .setItems(items, (dialog, which) -> {
+                    if (which == 0) {
+                        showDiagnosticsDialog();
+                    } else if (which == 1) {
+                        showOtaUpdateDialog();
+                    } else if (which == 2) {
+                        String res = BackupManager.exportBackup(this);
+                        Toast.makeText(this, res, Toast.LENGTH_LONG).show();
+                    } else if (which == 3) {
+                        String res = BackupManager.importBackup(this);
+                        if (speedCameraManager != null) {
+                            speedCameraManager.reloadCameras();
+                            refreshCamerasOnMap();
+                        }
+                        Toast.makeText(this, res, Toast.LENGTH_LONG).show();
+                    } else if (which == 4) {
+                        if (tripLogger != null) {
+                            String res = tripLogger.exportAndShareLatest(this);
+                            Toast.makeText(this, res, Toast.LENGTH_LONG).show();
+                        }
+                    } else if (which == 5) {
                         boolean nextAdb = !wifiAdb;
                         prefs.edit().putBoolean(KEY_WIFI_ADB, nextAdb).apply();
                         applyWifiAdbSettingAsync(nextAdb);
                         Toast.makeText(this, nextAdb
                                 ? "🔑 Wi-Fi ADB (порт 5555) ВКЛ"
                                 : "🔒 Wi-Fi ADB отключён", Toast.LENGTH_SHORT).show();
-                    } else if (which == 10) {
-                        showHomeWifiStaticIpDialog();
-                    } else if (which == 11) {
-                        showObdMacConfigDialog();
-                    } else {
-                        int vIdx = which - 12;
-                        if (vIdx >= 0 && vIdx < vols.length) {
-                            obdManager.setEngineVolL(vols[vIdx]);
-                            Toast.makeText(this, String.format(Locale.US, "Установлен объём %.1f л", vols[vIdx]), Toast.LENGTH_SHORT).show();
-                        }
                     }
                 })
-                .setNegativeButton("Закрыть", null)
+                .setNegativeButton("Назад", (dg, w) -> showFuelSettingsDialog())
+                .show();
+    }
+
+    private void showDiagnosticsDialog() {
+        CockpitForegroundService svc = CockpitForegroundService.getInstance();
+        long now = SystemClock.elapsedRealtime();
+        String svcState = svc != null
+                ? ("АКТИВЕН (" + ((now - svc.getServiceStartedElapsedMs()) / 60_000L) + " мин)")
+                : "НЕ ЗАПУЩЕН";
+        String gpsAge = (svc != null && svc.getLastGpsFixElapsedMs() > 0L)
+                ? String.format(Locale.US, "%.1f с назад (точн. %.0f м, %d сп.)",
+                        (now - svc.getLastGpsFixElapsedMs()) / 1000.0, svc.getLastAccuracyM(), svc.getSatUsedCount())
+                : "нет фикса";
+        ObdBridgeManager.ObdData od = latestObdData;
+        String obdAge = (svc != null && svc.getLastObdSpeedElapsedMs() > 0L)
+                ? String.format(Locale.US, "%.1f с назад", (now - svc.getLastObdSpeedElapsedMs()) / 1000.0)
+                : "нет ответа ЭБУ";
+        String obdState = od == null ? "—"
+                : (od.bridgeBusy ? "занят Car Scanner"
+                : (od.connected && od.ecuReady
+                        ? String.format(Locale.US, "ЭБУ OK (%.1fV, ОЖ %d°C, %d об/мин, Check: %s)",
+                                od.voltage, od.coolantTempC, od.rpm, od.milOn ? ("⚠ " + od.dtcCount) : "OK")
+                        : (od.connected ? "ELM327 OK, ждём зажигание" : "нет связи с ELM327")));
+        int cpuC = svc != null ? svc.getLastCpuTempC() : CockpitForegroundService.readCpuTempC();
+        Boolean parked = svc != null ? svc.getA72ParkedByThermal() : null;
+        String cpuMode = parked == null ? "—" : (parked ? "8 ядер (A72 на парковке ≥65°C)" : "10 ядер (полная мощность)");
+        String camInfo = speedCameraManager != null
+                ? String.format(Locale.US, "%d активных (%s, скрыто %d, своих %d)",
+                        speedCameraManager.getCameraCount(), speedCameraManager.getLastDbSource().toUpperCase(Locale.US),
+                        speedCameraManager.getIgnoredCount(), speedCameraManager.getUserCameraCount())
+                : "—";
+        int csvCnt = tripLogger != null ? tripLogger.getLogFileCount() : 0;
+        int crashCnt = CrashHandler.getCrashLogCount(this);
+        String msg = "Версия: v" + OtaUpdater.getInstalledVersionName(this) + "\n"
+                + "🛡 Фоновый сервис: " + svcState + "\n"
+                + "🛰 GPS: " + gpsAge + "\n"
+                + "🔌 OBD-II: " + obdState + "\n"
+                + "   Последний 010D: " + obdAge + "\n"
+                + "❄️ CPU: " + cpuC + "°C • " + cpuMode + "\n"
+                + "📷 База камер: " + camInfo + "\n"
+                + "📁 Логи: CSV " + csvCnt + " • Краш-логи: " + crashCnt + "\n"
+                + "🎵 Медиа-служба: " + (CarMediaListenerService.isConnected() ? "ПОДКЛЮЧЕНА" : "переподключение");
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("🩺 Диагностика KC97 Cockpit")
+                .setMessage(msg)
+                .setPositiveButton("Закрыть", null)
+                .show();
+    }
+
+    private void showOtaUpdateDialog() {
+        Toast.makeText(this, "Проверяю последний релиз на GitHub…", Toast.LENGTH_SHORT).show();
+        OtaUpdater.checkLatestReleaseAsync(this, (info, err) -> {
+            if (err != null || info == null) {
+                Toast.makeText(this, err != null ? err : "Ошибка проверки", Toast.LENGTH_LONG).show();
+                return;
+            }
+            String summary = "Текущая версия: v" + info.currentVersion + "\n"
+                    + "Последняя на GitHub: " + info.tagName
+                    + (info.sizeBytes > 0 ? String.format(Locale.US, " (%.2f МБ)", info.sizeBytes / 1048576.0) : "")
+                    + "\n\n" + (info.updateAvailable ? "Доступно обновление с проверкой подписи и авто-откатом!" : "У вас уже установлена самая свежая версия.");
+            AlertDialog.Builder b = new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                    .setTitle("🚀 Обновление KC97 Cockpit (OTA)")
+                    .setMessage(summary)
+                    .setNegativeButton("Закрыть", null);
+            if (info.updateAvailable) {
+                b.setPositiveButton("Установить " + info.tagName, (d, w) -> {
+                    Toast.makeText(this, "Загрузка и проверка подписи " + info.tagName + "…", Toast.LENGTH_LONG).show();
+                    OtaUpdater.downloadVerifyAndInstallAsync(this, info, new OtaUpdater.InstallCallback() {
+                        @Override
+                        public void onProgress(String status) {
+                            Toast.makeText(MainActivity.this, status, Toast.LENGTH_SHORT).show();
+                        }
+
+                        @Override
+                        public void onDone(boolean success, String message) {
+                            Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                        }
+                    });
+                });
+            }
+            b.show();
+        });
+    }
+
+    private void showIgnoreCameraDialog() {
+        final SpeedCameraManager.CameraAlert alert = activeCameraAlert;
+        if (alert == null || alert.camera == null || speedCameraManager == null) return;
+        String title = alert.camera.speedLimit > 0
+                ? ("Камера " + alert.camera.speedLimit + " км/ч (" + alert.distanceMeters + " м)")
+                : ("Камера контроля (" + alert.distanceMeters + " м)");
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("📷 " + title)
+                .setMessage("Если этой камеры здесь нет (снята или смотрит на встречную), её можно скрыть навсегда — список сохранится даже после обновлений базы с GitHub.")
+                .setPositiveButton("🚫 Камеры здесь нет", (d, w) -> {
+                    if (speedCameraManager.ignoreCamera(alert.camera)) {
+                        refreshCamerasOnMap();
+                        updateCameraBanner(null);
+                        Toast.makeText(this, "Камера скрыта навсегда!", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("Отмена", null)
                 .show();
     }
 
@@ -2493,12 +2429,12 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
             return;
         }
         tvCoolantBadge.setText("ОЖ " + tempC + "°C");
-        if (tempC >= 107) {
-            // Critical overheating (>= 107°C) -> RED
+        if (tempC >= 108) {
+            // Critical overheating (>= 108°C) -> RED
             tvCoolantBadge.setTextColor(Color.parseColor("#FCA5A5"));
             tvCoolantBadge.setBackground(makeCardDrawable("#4C0D19", "#EF4444", 9));
         } else if (tempC >= 99) {
-            // High but not critical (99..106°C) -> YELLOW
+            // High but not critical (99..107°C) -> YELLOW
             tvCoolantBadge.setTextColor(Color.parseColor("#FDE047"));
             tvCoolantBadge.setBackground(makeCardDrawable("#3B2A0A", "#EAB308", 9));
         } else if (tempC >= 50) {
@@ -2512,22 +2448,21 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         }
     }
 
-    private void onObdUpdated(ObdBridgeManager.ObdData d) {
+    @Override
+    public void onObdUpdated(ObdBridgeManager.ObdData d) {
         if (tvVoltage == null || tvObdBadge == null || tvCoolantBadge == null
                 || tvFuelInstant == null || tvFuelAvg == null || tvFuelDist == null) return;
 
         latestObdData = d;
-        obdEcuReady = d.connected && d.ecuReady && !d.bridgeBusy;
-        obdRpm = d.rpm;
-        obdEcuSpeedKmh = d.ecuSpeedKmh;
-        lastObdSpeedElapsedMs = (obdEcuReady && d.lastSpeedMs > 0L) ? d.lastSpeedMs : 0L;
-        recomputeUnifiedSpeedAndWatchdog();
+        onTelemetryTick();
 
-        if (tripLogger != null) {
-            double logLat = (mapView != null && mapView.hasFix()) ? mapView.getCarLat() : 0.0;
-            double logLon = (mapView != null && mapView.hasFix()) ? mapView.getCarLon() : 0.0;
-            tripLogger.recordSample(logLat, logLon, currentSpeedKmh,
-                    d, lastHeadlampOn, lastHandbrakeOn, lastCpuTempC);
+        if (tvCheckEngineBadge != null) {
+            if (d.connected && d.ecuReady && d.milOn) {
+                tvCheckEngineBadge.setText(d.dtcCount > 0 ? ("⚠ Check (" + d.dtcCount + ")") : "⚠ Check");
+                tvCheckEngineBadge.setVisibility(View.VISIBLE);
+            } else {
+                tvCheckEngineBadge.setVisibility(View.GONE);
+            }
         }
 
         // Always display persistent saved average consumption & distance; mark GPS-only unverified fuel estimate with "≈"!
@@ -2812,6 +2747,8 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
     private void showCamerasAndMapsDialog() {
         if (speedCameraManager == null || offlineMapUpdater == null) return;
         int margin = speedCameraManager.getOverspeedMargin();
+        boolean autoZoom = prefs != null && prefs.getBoolean(KEY_AUTO_ZOOM, false);
+        int ignoredCnt = speedCameraManager.getIgnoredCount();
         String audioStr = speedCameraManager.isAudioEnabled()
                 ? (speedCameraManager.isVoiceEnabled() ? "Голос + сигнал ВКЛ" : "Только сигнал ВКЛ")
                 : "Звук ВЫКЛ";
@@ -2822,10 +2759,12 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
                 "🔊 Режим звука: " + audioStr,
                 "🔄 Обновить базу камер с GitHub (сейчас: " + speedCameraManager.getCameraCount() + ")",
                 "📷 + Добавить камеру здесь (текущий GPS)",
+                "🚫 Скрытые ошибочные камеры («Нет камеры»): " + ignoredCnt,
+                "🔍 Авто-масштаб карты от скорости: " + (autoZoom ? "ВКЛ" : "ВЫКЛ"),
                 "🗺 Докачать офлайн-карту (Чуй + Боом + Иссык-Куль)"
         };
         new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-                .setTitle("📷 Камеры и Голосовая озвучка")
+                .setTitle("📷 Камеры и Офлайн-карта")
                 .setItems(items, (d, which) -> {
                     if (which == 0) {
                         showVoicePackPickerDialog();
@@ -2854,6 +2793,28 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
                     } else if (which == 5) {
                         showAddCameraHereDialog();
                     } else if (which == 6) {
+                        if (ignoredCnt == 0) {
+                            Toast.makeText(this, "Скрытых камер нет (нажмите на баннер камеры при подъезде, чтобы скрыть ошибочную)", Toast.LENGTH_LONG).show();
+                        } else {
+                            new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                                    .setTitle("Скрытые камеры (" + ignoredCnt + ")")
+                                    .setMessage("Восстановить все скрытые вами камеры обратно в базу?")
+                                    .setPositiveButton("Восстановить все", (dg, w) -> {
+                                        speedCameraManager.clearIgnoredCameras();
+                                        refreshCamerasOnMap();
+                                        Toast.makeText(this, "Все скрытые камеры восстановлены", Toast.LENGTH_SHORT).show();
+                                    })
+                                    .setNegativeButton("Отмена", null)
+                                    .show();
+                        }
+                    } else if (which == 7) {
+                        boolean nextAz = !autoZoom;
+                        prefs.edit().putBoolean(KEY_AUTO_ZOOM, nextAz).apply();
+                        if (mapView != null) mapView.setAutoZoomBySpeed(nextAz);
+                        Toast.makeText(this, nextAz
+                                ? "🔍 Авто-масштаб карты ВКЛ (город z15 ↔ трасса z13)"
+                                : "Авто-масштаб карты ВЫКЛ", Toast.LENGTH_SHORT).show();
+                    } else if (which == 8) {
                         startOfflineMapSyncDialog();
                     }
                 })
@@ -2980,6 +2941,7 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
     }
 
     private void updateCameraBanner(SpeedCameraManager.CameraAlert alert) {
+        activeCameraAlert = alert;
         if (tvCameraBanner == null) return;
         if (alert == null) {
             tvCameraBanner.setVisibility(View.GONE);
@@ -2988,15 +2950,15 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
         boolean hasLimit = alert.camera.speedLimit > 0;
         if (alert.overspeed) {
             String warnTitle = hasLimit
-                    ? String.format(Locale.US, "⚠ СНИЗЬТЕ СКОРОСТЬ! Камера %d • %d м", alert.camera.speedLimit, alert.distanceMeters)
-                    : String.format(Locale.US, "⚠ СНИЗЬТЕ СКОРОСТЬ! Камера контроля • %d м", alert.distanceMeters);
+                    ? String.format(Locale.US, "⚠ СНИЗЬТЕ СКОРОСТЬ! Камера %d • %d м  ✕", alert.camera.speedLimit, alert.distanceMeters)
+                    : String.format(Locale.US, "⚠ СНИЗЬТЕ СКОРОСТЬ! Камера контроля • %d м  ✕", alert.distanceMeters);
             tvCameraBanner.setText(warnTitle);
             tvCameraBanner.setTextColor(Color.WHITE);
             tvCameraBanner.setBackground(makeCardDrawable("#EBDC2626", "#FCA5A5", 14));
         } else {
             String title = hasLimit
-                    ? String.format(Locale.US, "📷 Камера %d • %d м", alert.camera.speedLimit, alert.distanceMeters)
-                    : String.format(Locale.US, "📷 Контроль перекрёстка • %d м", alert.distanceMeters);
+                    ? String.format(Locale.US, "📷 Камера %d • %d м  ✕", alert.camera.speedLimit, alert.distanceMeters)
+                    : String.format(Locale.US, "📷 Контроль перекрёстка • %d м  ✕", alert.distanceMeters);
             tvCameraBanner.setText(title);
             tvCameraBanner.setTextColor(Color.parseColor("#FDE68A"));
             tvCameraBanner.setBackground(makeCardDrawable("#E01E293B", "#F59E0B", 14));
@@ -3006,14 +2968,12 @@ public class MainActivity extends Activity implements LocationListener, CarMedia
 
     @Override
     protected void onDestroy() {
-        handler.removeCallbacks(backgroundWatchdogUpdater);
+        handler.removeCallbacks(attachServiceRetry);
         handler.removeCallbacks(periodicUpdater);
-        stopLocationUpdates();
-        CockpitForegroundService.stopOnSleep(this);
+        CockpitForegroundService.setUiObserver(null);
         try { unregisterReceiver(screenWakeReceiver); } catch (Throwable ignored) {}
-        if (obdManager != null) obdManager.stop();
-        if (tripLogger != null) tripLogger.close();
-        if (speedCameraManager != null) speedCameraManager.shutdown();
+        // NOTE (v4.0): Do NOT stop CockpitForegroundService in Activity.onDestroy() — if Android reclaims
+        // MainActivity while Navigator/YouTube is active, the service keeps GPS, cameras, health alerts & OBD alive!
         if (offlineMapUpdater != null) offlineMapUpdater.cancel();
         if (mapView != null) mapView.shutdown();
         super.onDestroy();

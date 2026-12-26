@@ -102,12 +102,25 @@ public class SpeedCameraManager {
     private final File mainDbFile;
     private final File userDbFile;
     private final File customDbFile;
+    private final File ignoredDbFile;
 
     // Suppress duplicate poles on multi-camera "Safe City" intersections (4-6 poles within ~160m)
     private static final double INTERSECTION_CLUSTER_RADIUS_M = 190.0;
     private static final long MIN_ADVANCE_GAP_MS = 16_000L;
 
+    private static class IgnoredEntry {
+        final double lat, lon;
+        final int dirType, direction;
+        IgnoredEntry(double lat, double lon, int dirType, int direction) {
+            this.lat = lat; this.lon = lon; this.dirType = dirType; this.direction = direction;
+        }
+    }
+
     private volatile List<SpeedCamera> cameras = Collections.emptyList();
+    private volatile String lastDbSource = "apk";
+    private volatile long lastDbEpoch = 0L;
+    private volatile int ignoredCount = 0;
+    private volatile int userCameraCount = 0;
     private final Map<Integer, Long> lastSpokenMs = new HashMap<>();
     private final Map<Integer, Long> lastAdvanceSpokenMs = new HashMap<>();
     private final Object audioPlayLock = new Object();
@@ -138,6 +151,7 @@ public class SpeedCameraManager {
         mainDbFile = new File(cacheDir, "speedcam_kg.txt");
         userDbFile = new File(cacheDir, "user_cameras.txt");
         customDbFile = new File(cacheDir, "speedcam_custom.txt");
+        ignoredDbFile = new File(cacheDir, "ignored_cameras.txt");
 
         reloadCameras();
         initTts();
@@ -167,6 +181,10 @@ public class SpeedCameraManager {
     public String getVoicePack() { return voicePack != null ? voicePack : VOICE_ALISA; }
     public int getCameraCount() { return cameras.size(); }
     public List<SpeedCamera> getCameras() { return cameras; }
+    public String getLastDbSource() { return lastDbSource; }
+    public long getLastDbEpoch() { return lastDbEpoch; }
+    public int getIgnoredCount() { return ignoredCount; }
+    public int getUserCameraCount() { return userCameraCount; }
 
     private static String normalizeVoicePack(String pack) {
         if (VOICE_SOFT.equals(pack) || VOICE_DMITRY.equals(pack)) return pack;
@@ -222,8 +240,12 @@ public class SpeedCameraManager {
                 || (sdEpoch > 0L && assetEpoch > 0L ? sdEpoch > assetEpoch : sdList.size() > assetList.size()));
         if (useSd) {
             loaded.addAll(sdList);
+            lastDbSource = "sdcard";
+            lastDbEpoch = sdEpoch;
         } else {
             loaded.addAll(assetList);
+            lastDbSource = "apk";
+            lastDbEpoch = assetEpoch;
         }
 
         // 2. Merge optional custom SpeedCamOnLine export (/sdcard/KC97MapCache/speedcam_custom.txt)
@@ -231,11 +253,87 @@ public class SpeedCameraManager {
             parseFileInto(customDbFile, loaded, 100000);
         }
         // 3. Merge user-added in-car cameras (/sdcard/KC97MapCache/user_cameras.txt)
+        int beforeUser = loaded.size();
         if (userDbFile.exists() && userDbFile.length() > 10) {
             parseFileInto(userDbFile, loaded, 200000);
         }
+        userCameraCount = Math.max(0, loaded.size() - beforeUser);
+
+        // 4. Filter out user-marked "Камеры здесь нет" false/removed cameras (/sdcard/KC97MapCache/ignored_cameras.txt)
+        List<IgnoredEntry> ignored = loadIgnoredEntries();
+        ignoredCount = ignored.size();
+        if (!ignored.isEmpty()) {
+            List<SpeedCamera> filtered = new ArrayList<>(loaded.size());
+            for (int i = 0; i < loaded.size(); i++) {
+                SpeedCamera c = loaded.get(i);
+                if (!isCameraIgnored(c, ignored)) {
+                    filtered.add(c);
+                }
+            }
+            loaded = filtered;
+        }
+
         cameras = Collections.unmodifiableList(loaded);
-        Log.i(TAG, "Loaded total speed cameras: " + cameras.size() + " (source=" + (useSd ? "sdcard" : "apk") + ")");
+        Log.i(TAG, "Loaded total speed cameras: " + cameras.size()
+                + " (source=" + lastDbSource + ", ignored=" + ignoredCount + ")");
+    }
+
+    private List<IgnoredEntry> loadIgnoredEntries() {
+        List<IgnoredEntry> out = new ArrayList<>();
+        if (ignoredDbFile == null || !ignoredDbFile.exists() || ignoredDbFile.length() < 8) return out;
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(ignoredDbFile), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                line = line.trim();
+                if (line.isEmpty() || line.startsWith("#")) continue;
+                String[] p = line.split(",");
+                if (p.length >= 4) {
+                    double lon = Double.parseDouble(p[0].trim());
+                    double lat = Double.parseDouble(p[1].trim());
+                    int dt = Integer.parseInt(p[2].trim());
+                    int dr = Integer.parseInt(p[3].trim());
+                    out.add(new IgnoredEntry(lat, lon, dt, dr));
+                }
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    private static boolean isCameraIgnored(SpeedCamera c, List<IgnoredEntry> ignored) {
+        for (int i = 0; i < ignored.size(); i++) {
+            IgnoredEntry ig = ignored.get(i);
+            if (Math.abs(c.lat - ig.lat) > 0.0005 || Math.abs(c.lon - ig.lon) > 0.0007) continue;
+            if (haversineMeters(c.lat, c.lon, ig.lat, ig.lon) <= 35.0) {
+                if (ig.dirType == 0 || c.dirType == 0 || angleDiff(c.direction, ig.direction) <= 45.0) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Marks a false or removed camera ("Камеры здесь нет") so it stays hidden even after GitHub DB updates! */
+    public boolean ignoreCamera(SpeedCamera cam) {
+        if (cam == null || ignoredDbFile == null) return false;
+        try {
+            if (!cacheDir.exists()) cacheDir.mkdirs();
+            String row = String.format(Locale.US, "%.5f,%.5f,%d,%d\n", cam.lon, cam.lat, cam.dirType, cam.direction);
+            try (FileWriter fw = new FileWriter(ignoredDbFile, true)) {
+                fw.write(row);
+            }
+            reloadCameras();
+            return true;
+        } catch (Throwable e) {
+            Log.w(TAG, "ignoreCamera failed: " + e.getMessage());
+            return false;
+        }
+    }
+
+    public void clearIgnoredCameras() {
+        try {
+            if (ignoredDbFile != null && ignoredDbFile.exists()) ignoredDbFile.delete();
+        } catch (Throwable ignored) {}
+        reloadCameras();
     }
 
     private long parseFileInto(File file, List<SpeedCamera> out, int idOffset) {
@@ -503,6 +601,99 @@ public class SpeedCameraManager {
 
     public void playAdvanceSampleNow() {
         triggerAudioAlert(60, false);
+    }
+
+    /**
+     * High-priority neural voice alert for critical vehicle health events (overheat >= 108°C,
+     * alternator failure < 12.2V, raised handbrake while moving, Check Engine PID 0101).
+     */
+    public void playCarHealthAlert(final String clipKey, final String fallbackPhrase) {
+        new Thread(() -> {
+            Object lock = audioPlayLock != null ? audioPlayLock : SpeedCameraManager.class;
+            synchronized (lock) {
+                audioCurrentlyPlaying = true;
+                AudioFocusRequest focusReq = null;
+                try {
+                    if (audioManager != null) {
+                        if (Build.VERSION.SDK_INT >= 26) {
+                            focusReq = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                                    .setAudioAttributes(new AudioAttributes.Builder()
+                                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                            .build())
+                                    .build();
+                            audioManager.requestAudioFocus(focusReq);
+                        } else {
+                            audioManager.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK);
+                        }
+                    }
+                    try {
+                        ToneGenerator tg = new ToneGenerator(AudioManager.STREAM_MUSIC, 95);
+                        tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 300);
+                        Thread.sleep(340);
+                        tg.release();
+                    } catch (Throwable ignored) {}
+
+                    boolean played = playAssetClip("voice_ru/" + getVoicePack() + "/" + clipKey + ".mp3");
+                    if (!played && ttsReady && tts != null && fallbackPhrase != null) {
+                        tts.speak(fallbackPhrase, TextToSpeech.QUEUE_FLUSH, null, "car_" + clipKey);
+                        Thread.sleep(2600);
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    audioCurrentlyPlaying = false;
+                    if (audioManager != null) {
+                        if (Build.VERSION.SDK_INT >= 26 && focusReq != null) {
+                            audioManager.abandonAudioFocusRequest(focusReq);
+                        } else {
+                            audioManager.abandonAudioFocus(null);
+                        }
+                    }
+                }
+            }
+        }, "Vehicle-Health-Audio").start();
+    }
+
+    private boolean playAssetClip(String assetPath) {
+        if (ctx == null || assetPath == null) return false;
+        AssetFileDescriptor afd = null;
+        try {
+            afd = ctx.getAssets().openFd(assetPath);
+        } catch (Throwable ignored) {
+            return false;
+        }
+        MediaPlayer mp = new MediaPlayer();
+        try {
+            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            if (Build.VERSION.SDK_INT >= 21) {
+                mp.setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build());
+            } else {
+                mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
+            }
+            mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
+            try { afd.close(); } catch (Throwable ignored) {}
+            afd = null;
+            mp.setVolume(1.0f, 1.0f);
+            mp.setOnCompletionListener(player -> latch.countDown());
+            mp.setOnErrorListener((player, what, extra) -> {
+                latch.countDown();
+                return true;
+            });
+            mp.prepare();
+            mp.start();
+            latch.await(6000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+            return true;
+        } catch (Throwable e) {
+            return false;
+        } finally {
+            if (afd != null) {
+                try { afd.close(); } catch (Throwable ignored) {}
+            }
+            try { mp.release(); } catch (Throwable ignored) {}
+        }
     }
 
     private void triggerAudioAlert(final int speedLimit, final boolean overspeed) {

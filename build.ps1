@@ -27,6 +27,7 @@ $jdk = $jdkCandidates | Where-Object { $_ -and (Test-Path "$_\bin\javac.exe") } 
 if (-not $jdk) { throw "JDK not found! Set JAVA_HOME or install OpenJDK 17+." }
 
 $javac = Join-Path $jdk "bin\javac.exe"
+$jar = Join-Path $jdk "bin\jar.exe"
 $keytool = Join-Path $jdk "bin\keytool.exe"
 $env:JAVA_HOME = $jdk
 $env:Path = "$jdk\bin;" + $env:Path
@@ -80,9 +81,10 @@ $sources = Get-ChildItem "$proj\src", "$build\gen" -Filter "*.java" -Recurse | S
 & $javac --release 8 -encoding UTF-8 -classpath $androidJar -d "$build\classes" $sources
 Assert-LastExitCode "javac"
 
-# 4. Dex classes with d8 (min-api 26)
-$classFiles = Get-ChildItem "$build\classes" -Filter "*.class" -Recurse | Select-Object -ExpandProperty FullName
-& $d8 --min-api 26 --lib $androidJar --output "$build\dex" $classFiles
+# 4. Dex classes with d8 (min-api 26) via classes.jar to avoid Windows cmd.exe 8191-char command line limit
+& $jar cf "$build\classes.jar" -C "$build\classes" .
+Assert-LastExitCode "jar"
+& $d8 --min-api 26 --lib $androidJar --output "$build\dex" "$build\classes.jar"
 Assert-LastExitCode "d8"
 
 # 5. Add classes.dex to APK

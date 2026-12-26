@@ -1,0 +1,75 @@
+name: KC97 Cockpit CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Check Python scripts & security hygiene
+        run: |
+          python3 -m py_compile sync_speedcamonline_kg.py analyze_fuel_logs.py
+          python3 -c '
+          import pathlib, re, subprocess, sys
+          tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          obd = pathlib.Path("src/com/kc97/carlauncher/ObdBridgeManager.java").read_text(encoding="utf-8")
+          assert "DEFAULT_OBD_MAC = \"\"" in obd, "DEFAULT_OBD_MAC must stay empty in public repo"
+          for rel in tracked:
+              if rel.startswith("tests/") or not rel.endswith((".java", ".ps1")): continue
+              txt = pathlib.Path(rel).read_text(encoding="utf-8", errors="ignore")
+              if re.search(r"192\.168\.0\.\d+", txt):
+                  print(f"ERROR: Hardcoded LAN IP found in {rel}", file=sys.stderr)
+                  sys.exit(1)
+              if re.search(r"getBoolean\(\s*KEY_WIFI_ADB\s*,\s*true\s*\)", txt):
+                  print(f"ERROR: Wi-Fi ADB must default to false in {rel}", file=sys.stderr)
+                  sys.exit(1)
+          print("Security hygiene scan: CLEAN")
+          '
+
+      - name: Build APK with raw Android SDK tools
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}"
+          BT="$SDK/build-tools/34.0.0"
+          ANDROID_JAR="$SDK/platforms/android-34/android.jar"
+          if [ ! -d "$BT" ] || [ ! -f "$ANDROID_JAR" ]; then
+            yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" >/dev/null
+          fi
+          rm -rf build
+          mkdir -p build/res build/gen build/classes build/dex
+          "$BT/aapt2" compile --dir res -o build/res/res.zip
+          "$BT/aapt2" link -o build/app-unaligned.apk -I "$ANDROID_JAR" --manifest AndroidManifest.xml --java build/gen -A assets -0 mp3 build/res/res.zip
+          find src build/gen -name "*.java" > build/sources.txt
+          javac --release 8 -encoding UTF-8 -classpath "$ANDROID_JAR" -d build/classes @build/sources.txt
+          jar cf build/classes.jar -C build/classes .
+          "$BT/d8" --min-api 26 --lib "$ANDROID_JAR" --output build/dex build/classes.jar
+          (cd build/dex && zip -q ../app-unaligned.apk classes.dex)
+          "$BT/zipalign" -f 4 build/app-unaligned.apk build/app-aligned.apk
+          keytool -genkeypair -keystore build/ci.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=KC97CI,O=CI,C=KG"
+          "$BT/apksigner" sign --ks build/ci.keystore --ks-pass pass:android --ks-key-alias androiddebugkey --key-pass pass:android --out build/ci-test.apk build/app-aligned.apk
+          "$BT/apksigner" verify build/ci-test.apk
+          "$BT/zipalign" -c 4 build/ci-test.apk
+
+      - name: Run Kc97TestSuite (routing, curves, health monitor, security, APK)
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}"
+          ANDROID_JAR="$SDK/platforms/android-34/android.jar"
+          mkdir -p build/test_classes
+          find tests/shims -name "*.java" > build/shim_sources.txt
+          javac -encoding UTF-8 -d build/test_classes @build/shim_sources.txt
+          javac -encoding UTF-8 -classpath "build/test_classes:build/classes:$ANDROID_JAR" -d build/test_classes tests/Kc97TestSuite.java
+          java -classpath "build/test_classes:build/classes:$ANDROID_JAR" Kc97TestSuite . build/ci-test.apk

@@ -88,6 +88,8 @@ public class ObdBridgeManager {
         public double gpsEstimatedLiters = 0.0; // fuel estimated purely from GPS while OBD/ECU was offline
         public boolean usingGpsFuelFallback = false;
         public float gpsFallbackRateL100 = 8.8f;
+        public boolean milOn = false;       // PID 0101 bit 7: Check Engine MIL active
+        public int dtcCount = 0;            // PID 0101 bits 0..6: number of emission DTCs
     }
 
     public interface ObdListener {
@@ -896,6 +898,8 @@ public class ObdBridgeManager {
                 latest.lastSpeedMs = 0L;
                 latest.instantLph = 0f;
                 latest.instantL100 = 0f;
+                latest.milOn = false;
+                latest.dtcCount = 0;
                 lastSampleMs = 0L;
                 persistStatsNow();
                 notifyListener();
@@ -950,6 +954,12 @@ public class ObdBridgeManager {
             // Fuel system status (open/closed loop) for warm-up enrichment (0100=BE.. -> 0103 supported)
             int fs = parseSingleByte(sendCmd(in, out, "0103", 2000), "4103");
             if (fs >= 0) latest.fuelSys = fs;
+            // Check Engine MIL status & DTC count (PID 0101 byte A: bit7=MIL, bits0..6=DTC count)
+            int[] mil = parseMilStatus(sendCmd(in, out, "0101", 2000));
+            if (mil != null) {
+                latest.milOn = mil[0] != 0;
+                latest.dtcCount = mil[1];
+            }
             return true;
         }
         if (isEcuLost(coolResp)) {
@@ -957,6 +967,13 @@ public class ObdBridgeManager {
             return false;
         }
         return true;
+    }
+
+    /** Parses PID 0101 response (`4101 AA ...`): returns {milOn (0/1), dtcCount (0..127)} or null if invalid. */
+    public static int[] parseMilStatus(String resp) {
+        int a = parseSingleByte(resp, "4101");
+        if (a < 0) return null;
+        return new int[]{(a & 0x80) != 0 ? 1 : 0, a & 0x7F};
     }
 
     private static boolean isEcuLost(String resp) {

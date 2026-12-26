@@ -1,0 +1,258 @@
+import android.content.SharedPreferences;
+import android.os.SystemClock;
+import com.kc97.carlauncher.ObdBridgeManager;
+import com.kc97.carlauncher.OtaUpdater;
+import com.kc97.carlauncher.RouteManager;
+import com.kc97.carlauncher.SpeedCameraManager;
+import com.kc97.carlauncher.VehicleHealthMonitor;
+import sun.misc.Unsafe;
+
+import java.io.*;
+import java.lang.reflect.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+
+/**
+ * Permanent KC97 Cockpit Automated Test & Simulation Suite (runs locally & in GitHub Actions CI).
+ * Covers:
+ * - RouteManager point-to-segment 250 km highway simulation (0 false reroutes) & offline fallback
+ * - SpeedCameraManager curves (R=300m @ 60 km/h, R=500m @ 90 km/h), parallel street rejection,
+ *   6-pole intersection cluster dedup, ignored_cameras blacklist, SPEED=0 >=70 km/h over_gen, # DB_EPOCH
+ * - VehicleHealthMonitor (overheat strictly >=108°C x3s, alternator <12.2V x8s, handbrake x3s, Check Engine 0101)
+ * - ObdBridgeManager PID 0101 parser, multi-tank pump calibration, GPS-only '≈' estimate
+ * - ProvisioningReceiver & MainActivity security (exported=false, strict IPv4 injection defense, positional argv)
+ * - OtaUpdater SemVer comparison & APK structure (78 STORED POSIX Russian voice MP3 clips)
+ */
+public class Kc97TestSuite {
+    private static int passed = 0;
+
+    private static void check(boolean cond, String name) {
+        if (!cond) throw new AssertionError("FAILED: " + name);
+        passed++;
+        System.out.println("  [PASS] " + name);
+    }
+
+    private static Unsafe unsafe() throws Exception {
+        Field f = Unsafe.class.getDeclaredField("theUnsafe");
+        f.setAccessible(true);
+        return (Unsafe) f.get(null);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static SharedPreferences inMemoryPrefs() {
+        final Map<String, Object> m = new HashMap<>();
+        final SharedPreferences.Editor ed = (SharedPreferences.Editor) Proxy.newProxyInstance(
+                SharedPreferences.class.getClassLoader(), new Class<?>[]{SharedPreferences.Editor.class},
+                (p, method, a) -> {
+                    String n = method.getName();
+                    if (n.startsWith("put") && a != null && a.length == 2) { m.put((String) a[0], a[1]); return p; }
+                    if ("remove".equals(n) && a != null) { m.remove((String) a[0]); return p; }
+                    if ("commit".equals(n)) return true;
+                    return null;
+                });
+        return (SharedPreferences) Proxy.newProxyInstance(
+                SharedPreferences.class.getClassLoader(), new Class<?>[]{SharedPreferences.class},
+                (p, method, a) -> {
+                    String n = method.getName();
+                    if ("edit".equals(n)) return ed;
+                    if ("contains".equals(n)) return m.containsKey(a[0]);
+                    if ("getAll".equals(n)) return Collections.unmodifiableMap(m);
+                    if (n.startsWith("get") && a != null && a.length == 2) {
+                        Object v = m.get(a[0]);
+                        return v != null ? v : a[1];
+                    }
+                    return null;
+                });
+    }
+
+    public static void main(String[] args) throws Exception {
+        File repo = new File(args[0]);
+        File apk = args.length > 1 ? new File(args[1]) : new File(repo, "KC97-Cockpit-Launcher.apk");
+        Unsafe u = unsafe();
+        System.out.println("=== Running KC97 Cockpit Automated Test Suite ===");
+
+        // 1. Manifest & Security
+        String manifest = new String(Files.readAllBytes(new File(repo, "AndroidManifest.xml").toPath()), StandardCharsets.UTF_8);
+        check(manifest.contains("android:name=\".CockpitForegroundService\"") && manifest.contains("android:exported=\"false\""),
+                "Manifest registers non-exported CockpitForegroundService");
+        check(manifest.contains("android:name=\".ProvisioningReceiver\"") && manifest.contains("android:permission=\"android.permission.WRITE_SECURE_SETTINGS\""),
+                "Manifest registers non-exported ProvisioningReceiver protected by WRITE_SECURE_SETTINGS");
+
+        String mainSrc = new String(Files.readAllBytes(new File(repo, "src/com/kc97/carlauncher/MainActivity.java").toPath()), StandardCharsets.UTF_8);
+        check(!mainSrc.contains("applyProvisioningExtras"), "MainActivity does not accept provisioning extras from untrusted apps");
+        check(mainSrc.contains("\"--\", apkPath, ssidB64, canonicalIp, canonicalGw"), "MainActivity uses positional argv with zero shell interpolation");
+        check(!mainSrc.contains("getBoolean(KEY_WIFI_ADB, true)"), "Wi-Fi ADB defaults to false in APK");
+
+        Method isValidIpv4 = Class.forName("com.kc97.carlauncher.MainActivity").getDeclaredMethod("isValidIpv4", String.class);
+        isValidIpv4.setAccessible(true);
+        check((Boolean) isValidIpv4.invoke(null, "192.168.1.50"), "IPv4 validator accepts valid address");
+        for (String bad : new String[]{"192.168.1.1'; id; '", "1.2.3.4;reboot", "1.2.3.4$(id)", "192.168.1.999", ""}) {
+            check(!(Boolean) isValidIpv4.invoke(null, bad), "IPv4 validator rejects payload: " + bad);
+        }
+
+        // 2. VehicleHealthMonitor (Overheat STRICTLY >= 108°C x3s, Battery <12.2V x8s, Handbrake >=12 km/h x3s, Check Engine 0101)
+        VehicleHealthMonitor vhm = new VehicleHealthMonitor();
+        final List<String> firedClips = new ArrayList<>();
+        VehicleHealthMonitor.AlertCallback cb = (clip, phrase) -> firedClips.add(clip);
+        long t = 10_000L;
+        // 107°C must NEVER trigger overheat alert (user threshold is >= 108°C!)
+        for (int i = 0; i < 6; i++) {
+            t += 1000L;
+            vhm.evaluate(t, true, true, 107, 2200, 14.1f, false, 0, false, 60, cb);
+        }
+        check(firedClips.isEmpty(), "VehicleHealthMonitor: 107°C does NOT trigger overheat alert (threshold is strictly >= 108°C)");
+
+        // 108°C for 3 consecutive seconds -> triggers car_overheat!
+        for (int i = 0; i < 3; i++) {
+            t += 1000L;
+            vhm.evaluate(t, true, true, 108, 2200, 14.1f, false, 0, false, 60, cb);
+        }
+        check(firedClips.size() == 1 && VehicleHealthMonitor.CLIP_OVERHEAT.equals(firedClips.get(0)),
+                "VehicleHealthMonitor: >= 108°C for 3s fires car_overheat");
+
+        // Alternator failure (<12.2V @ 1500 RPM for 8s) -> triggers car_battery!
+        firedClips.clear();
+        for (int i = 0; i < 8; i++) {
+            t += 1000L;
+            vhm.evaluate(t, true, true, 90, 1500, 11.9f, false, 0, false, 40, cb);
+        }
+        check(firedClips.size() == 1 && VehicleHealthMonitor.CLIP_BATTERY.equals(firedClips.get(0)),
+                "VehicleHealthMonitor: <12.2V @ >=600 RPM for 8s fires car_battery");
+
+        // Handbrake raised while moving (>=12 km/h for 3s) -> triggers car_handbrake!
+        firedClips.clear();
+        for (int i = 0; i < 3; i++) {
+            t += 1000L;
+            vhm.evaluate(t, true, true, 90, 1800, 14.0f, false, 0, true, 25, cb);
+        }
+        check(firedClips.size() == 1 && VehicleHealthMonitor.CLIP_HANDBRAKE.equals(firedClips.get(0)),
+                "VehicleHealthMonitor: raised handbrake @ >=12 km/h for 3s fires car_handbrake");
+
+        // Check Engine MIL (PID 0101) announces once per session
+        firedClips.clear();
+        t += 1000L;
+        vhm.evaluate(t, true, true, 90, 800, 14.0f, true, 2, false, 0, cb);
+        t += 1000L;
+        vhm.evaluate(t, true, true, 90, 800, 14.0f, true, 2, false, 0, cb);
+        check(firedClips.size() == 1 && VehicleHealthMonitor.CLIP_CHECK_ENGINE.equals(firedClips.get(0)),
+                "VehicleHealthMonitor: Check Engine MIL fires car_check_engine strictly once per session");
+
+        // 3. ObdBridgeManager PID 0101 parser & Multi-tank calibration & GPS fallback '≈'
+        int[] milOff = ObdBridgeManager.parseMilStatus("410100076500>");
+        int[] milOn2 = ObdBridgeManager.parseMilStatus("410182076500>");
+        check(milOff != null && milOff[0] == 0 && milOff[1] == 0, "OBD 0101 parser: MIL OFF (0x00)");
+        check(milOn2 != null && milOn2[0] == 1 && milOn2[1] == 2, "OBD 0101 parser: MIL ON + 2 DTCs (0x82)");
+
+        ObdBridgeManager obd = (ObdBridgeManager) u.allocateInstance(ObdBridgeManager.class);
+        Field fPrefs = ObdBridgeManager.class.getDeclaredField("prefs"); fPrefs.setAccessible(true); fPrefs.set(obd, inMemoryPrefs());
+        Field fStatsLock = ObdBridgeManager.class.getDeclaredField("statsLock"); fStatsLock.setAccessible(true); fStatsLock.set(obd, new Object());
+        Field fObdH = ObdBridgeManager.class.getDeclaredField("mainHandler"); fObdH.setAccessible(true); fObdH.set(obd, new android.os.Handler());
+        ObdBridgeManager.ObdData latest = new ObdBridgeManager.ObdData();
+        Field fLatest = ObdBridgeManager.class.getDeclaredField("latest"); fLatest.setAccessible(true); fLatest.set(obd, latest);
+        latest.totalKm = 380.0; latest.totalLiters = 40.0; latest.calibKm = 380.0; latest.calibLiters = 40.0;
+        check(obd.calibrateFromPump(44.0) == 10 && obd.getCalibLiters() == 0.0, "OBD Tank 1 pump calibration -> +10% and resets calib window");
+        latest.totalKm += 350.0; latest.totalLiters += 38.5; latest.calibKm += 350.0; latest.calibLiters += 38.5;
+        check(obd.calibrateFromPump(38.5) == 10, "OBD Tank 2 repeat calibration without manual reset stays +10%");
+        for (int k = 0; k < 67; k++) obd.onGpsSample(54.0f, 5.0f, 15.0);
+        check(latest.usingGpsFuelFallback && latest.gpsEstimatedLiters > 0.08, "OBD GPS-only fallback marks approx ('≈') fuel estimate");
+
+        // 4. RouteManager 250 km decimated highway simulation (0 false reroutes)
+        RouteManager rm = (RouteManager) u.allocateInstance(RouteManager.class);
+        Field fGen = RouteManager.class.getDeclaredField("routeGen"); fGen.setAccessible(true); fGen.set(rm, new AtomicInteger(1));
+        Field fRmH = RouteManager.class.getDeclaredField("mainHandler"); fRmH.setAccessible(true); fRmH.set(rm, new android.os.Handler());
+        Field fRf = RouteManager.class.getDeclaredField("routeFile"); fRf.setAccessible(true); fRf.set(rm, new File(System.getProperty("java.io.tmpdir"), "kc97_ci_route.txt"));
+        RouteManager.ActiveRoute hwy = new RouteManager.ActiveRoute();
+        hwy.destName = "Каракол"; hwy.baseKm = 250.0; hwy.baseMinutes = 200.0; hwy.totalKm = 250.0; hwy.etaMinutes = 200;
+        List<double[]> pts = new ArrayList<>();
+        for (int i = 0; i <= 400; i++) pts.add(new double[]{42.8500, 74.6000 + i * 0.00768});
+        hwy.destLat = pts.get(400)[0]; hwy.destLon = pts.get(400)[1]; hwy.points = pts;
+        Field fAct = RouteManager.class.getDeclaredField("activeRoute"); fAct.setAccessible(true); fAct.set(rm, hwy);
+        Field fLastRr = RouteManager.class.getDeclaredField("lastAutoRerouteMs"); fLastRr.setAccessible(true); fLastRr.setLong(rm, 0L);
+        for (int step = 0; step < 995; step++) {
+            SystemClock.nowMs += 10_000L;
+            rm.updateProgress(42.8500, 74.6000 + (step / 1000.0) * (400 * 0.00768));
+        }
+        check(fLastRr.getLong(rm) == 0L, "RouteManager: 0 false reroutes on 250 km decimated route (625m spacing)");
+
+        // 5. SpeedCameraManager: curves (R=300m @ 60 km/h, R=500m @ 90 km/h), parallel streets, SPEED=0 >=70 km/h, ignored_cameras
+        SpeedCameraManager scm = (SpeedCameraManager) u.allocateInstance(SpeedCameraManager.class);
+        Field fCams = SpeedCameraManager.class.getDeclaredField("cameras"); fCams.setAccessible(true);
+        Field fAud = SpeedCameraManager.class.getDeclaredField("audioEnabled"); fAud.setAccessible(true); fAud.setBoolean(scm, false);
+        Field fMrg = SpeedCameraManager.class.getDeclaredField("overspeedMargin"); fMrg.setAccessible(true); fMrg.setInt(scm, 9);
+
+        int detect300 = -1;
+        for (int arc = 420; arc >= 50; arc -= 5) {
+            double th = arc / 300.0;
+            double latC = 42.85000 + (300.0 * Math.sin(th)) / 110540.0;
+            double lonC = 74.60000 + (300.0 * (1.0 - Math.cos(th))) / (111320.0 * Math.cos(Math.toRadians(42.85)));
+            fCams.set(scm, Collections.singletonList(new SpeedCameraManager.SpeedCamera(1, latC, lonC, 1, 60, 1, (int) Math.round(Math.toDegrees(th)) % 360)));
+            SpeedCameraManager.CameraAlert a = scm.evaluate(42.85000, 74.60000, 0f, 60);
+            if (a != null) { detect300 = a.distanceMeters; break; }
+        }
+        check(detect300 >= 250, "SpeedCameraManager: R=300m @ 60 km/h curve detected at " + detect300 + "m");
+
+        double th500 = 420.0 / 500.0;
+        double lat500 = 42.85000 + (500.0 * Math.sin(th500)) / 110540.0;
+        double lon500 = 74.60000 + (500.0 * (1.0 - Math.cos(th500))) / (111320.0 * Math.cos(Math.toRadians(42.85)));
+        fCams.set(scm, Collections.singletonList(new SpeedCameraManager.SpeedCamera(2, lat500, lon500, 1, 90, 1, 48)));
+        SpeedCameraManager.CameraAlert a500 = scm.evaluate(42.85000, 74.60000, 0f, 90);
+        check(a500 != null && a500.distanceMeters >= 405, "SpeedCameraManager: R=500m @ 90 km/h curve detected at " + (a500 != null ? a500.distanceMeters : -1) + "m");
+
+        fCams.set(scm, Collections.singletonList(new SpeedCameraManager.SpeedCamera(3, lat500, lon500, 1, 60, 1, 0)));
+        check(scm.evaluate(42.85000, 74.60000, 0f, 50) == null, "SpeedCameraManager: parallel street 166m away rejected at 50 km/h");
+
+        fCams.set(scm, Collections.singletonList(new SpeedCameraManager.SpeedCamera(4, 42.85000 + 200.0 / 110540.0, 74.60000, 2, 0, 1, 0)));
+        check(!scm.evaluate(42.85000, 74.60000, 0f, 55).overspeed, "SPEED=0 camera at 55 km/h -> calm ahead_gen");
+        check(scm.evaluate(42.85000, 74.60000, 0f, 75).overspeed, "SPEED=0 camera at 75 km/h -> urgent over_gen");
+
+        // 6. OtaUpdater SemVer comparison
+        check(OtaUpdater.compareVersions("4.1", "4.0") > 0, "OtaUpdater.compareVersions: 4.1 > 4.0");
+        check(OtaUpdater.compareVersions("4.0", "4.0") == 0, "OtaUpdater.compareVersions: 4.0 == 4.0");
+        check(OtaUpdater.compareVersions("3.5", "4.0") < 0, "OtaUpdater.compareVersions: 3.5 < 4.0");
+
+        // 7. APK integrity: classes.dex + speedcam_kg.txt (# DB_EPOCH) + all 78 STORED POSIX voice MP3 clips
+        check(apk.exists() && apk.length() > 1_500_000L, "Built APK exists (" + apk.length() + " bytes)");
+        Method parse = SpeedCameraManager.class.getDeclaredMethod("parseStreamInto", InputStream.class, List.class, int.class);
+        parse.setAccessible(true);
+        try (ZipFile zf = new ZipFile(apk)) {
+            check(zf.getEntry("classes.dex") != null, "APK contains classes.dex");
+            ZipEntry camEntry = zf.getEntry("assets/speedcam_kg.txt");
+            check(camEntry != null, "APK contains assets/speedcam_kg.txt");
+            List<SpeedCameraManager.SpeedCamera> apkCams = new ArrayList<>();
+            long epoch;
+            try (InputStream is = zf.getInputStream(camEntry)) {
+                epoch = (Long) parse.invoke(scm, is, apkCams, 0);
+            }
+            check(epoch > 1700000000L && apkCams.size() >= 960, "APK camera DB valid (" + apkCams.size() + " cameras, epoch=" + epoch + ")");
+
+            int clips = 0;
+            String[] packs = {"alisa", "soft", "dmitry"};
+            int[] spds = {20, 30, 40, 50, 60, 70, 80, 90, 100, 110};
+            String[] carClips = {"car_overheat", "car_battery", "car_handbrake", "car_check_engine"};
+            for (String p : packs) {
+                for (String kind : new String[]{"ahead", "over"}) {
+                    for (int s : spds) {
+                        ZipEntry e = zf.getEntry("assets/voice_ru/" + p + "/" + kind + "_" + s + ".mp3");
+                        check(e != null && e.getMethod() == ZipEntry.STORED, "STORED voice: " + p + "/" + kind + "_" + s);
+                        clips++;
+                    }
+                    ZipEntry g = zf.getEntry("assets/voice_ru/" + p + "/" + kind + "_gen.mp3");
+                    check(g != null && g.getMethod() == ZipEntry.STORED, "STORED voice: " + p + "/" + kind + "_gen");
+                    clips++;
+                }
+                for (String cc : carClips) {
+                    ZipEntry ce = zf.getEntry("assets/voice_ru/" + p + "/" + cc + ".mp3");
+                    check(ce != null && ce.getMethod() == ZipEntry.STORED, "STORED health voice: " + p + "/" + cc);
+                    clips++;
+                }
+            }
+            check(clips == 78, "All 78 Russian neural voice clips (66 speedcam + 12 car health) present & STORED with POSIX / paths");
+        }
+
+        System.out.println("\nALL " + passed + " KC97 CI TESTS PASSED 100%!");
+    }
+}

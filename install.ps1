@@ -88,4 +88,4 @@ if (-not [string]::IsNullOrWhiteSpace($ObdMac)) {
 }
 & $adb -s $target shell "su 0 am broadcast --include-stopped-packages -n com.kc97.carlauncher/.ProvisioningReceiver $provArgs"
 & $adb -s $target shell "am start -n com.kc97.carlauncher/.MainActivity"
-Write-Host "Installed & launched KC97 Cockpit v3.5 on $target (Wi-Fi ADB=$wifiAdbBool)!"
+Write-Host "Installed & launched KC97 Cockpit v4.0 on $target (Wi-Fi ADB=$wifiAdbBool)!"
