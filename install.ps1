@@ -86,6 +86,6 @@ if (-not [string]::IsNullOrWhiteSpace($HomeWifiSsid) -and -not [string]::IsNullO
 if (-not [string]::IsNullOrWhiteSpace($ObdMac)) {
     $provArgs += " --es set_obd_mac '$ObdMac'"
 }
-& $adb -s $target shell "su 0 am broadcast -n com.kc97.carlauncher/.ProvisioningReceiver $provArgs"
+& $adb -s $target shell "su 0 am broadcast --include-stopped-packages -n com.kc97.carlauncher/.ProvisioningReceiver $provArgs"
 & $adb -s $target shell "am start -n com.kc97.carlauncher/.MainActivity"
 Write-Host "Installed & launched KC97 Cockpit v3.5 on $target (Wi-Fi ADB=$wifiAdbBool)!"
