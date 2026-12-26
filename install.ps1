@@ -39,8 +39,8 @@ if (-not (Test-Path $apk)) { throw "APK not found at $apk. Run .\build.ps1 first
 $target = "${DeviceIp}:${Port}"
 
 & $adb connect $target
-& $adb -s $target install -r $apk
 & $adb -s $target push $apk /sdcard/KC97CarLauncher.apk
+& $adb -s $target shell "su 0 pm install -r /sdcard/KC97CarLauncher.apk"
 & $adb -s $target shell "pm grant com.kc97.carlauncher android.permission.ACCESS_FINE_LOCATION"
 & $adb -s $target shell "pm grant com.kc97.carlauncher android.permission.ACCESS_COARSE_LOCATION"
 & $adb -s $target shell "pm grant com.kc97.carlauncher android.permission.READ_EXTERNAL_STORAGE"

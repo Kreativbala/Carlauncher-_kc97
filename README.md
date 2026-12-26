@@ -15,7 +15,11 @@
 
 <br/>
 
-![KC97 Cockpit Launcher](docs/screenshot.png)
+![KC97 Cockpit Launcher v4.0](docs/screenshot.png)
+
+| 4-Category Settings Hub | Live Subsystem Diagnostics | Trip & Fuel Cost Summary |
+| :---: | :---: | :---: |
+| ![Settings Hub v4.0](docs/screenshot_settings.png) | ![Live Diagnostics v4.0](docs/screenshot_diagnostics.png) | ![Trip Summary v4.0](docs/screenshot_trips.png) |
 
 </div>
 

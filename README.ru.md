@@ -15,7 +15,11 @@
 
 <br/>
 
-![KC97 Cockpit на экране магнитолы](docs/screenshot.png)
+![KC97 Cockpit v4.0 на экране магнитолы](docs/screenshot.png)
+
+| Настройки (4 раздела) | Живая диагностика | Сводка поездок и затрат |
+| :---: | :---: | :---: |
+| ![Настройки KC97 Cockpit v4.0](docs/screenshot_settings.png) | ![Диагностика KC97 Cockpit v4.0](docs/screenshot_diagnostics.png) | ![Сводка поездок KC97 Cockpit v4.0](docs/screenshot_trips.png) |
 
 </div>
 
