@@ -1,6 +1,10 @@
 # Changelog / История изменений
 
-## [4.2] — 2026-12-29 (Current Stable / Текущая стабильная)
+## [4.2.1] — 2026-12-29 (Current Stable / Текущая стабильная)
+- **EN:** Moved `OtaUpdater.consumePendingOtaResult()` check from `MainActivity.onCreate()` to `MainActivity.onResume()` so `singleTask` relaunches (`am start` after a failed `pm install -r` when the Activity was not killed) immediately display the OTA error/rollback dialog.
+- **RU:** Перенесена проверка `OtaUpdater.consumePendingOtaResult()` из `MainActivity.onCreate()` в `MainActivity.onResume()`, чтобы при `launchMode="singleTask"` (когда ошибка `pm install -r` не убила открытый лаунчер) окно с причиной ошибки OTA и откатом показывалось сразу по `am start`.
+
+## [4.2] — 2026-12-29
 - **EN:** **Critical Fix — Complete `ObdBridgeManager.notifyListener()` Snapshot Parity:** copied `milOn`, `dtcCount`, `coolantSampleSeq`, `voltageSampleSeq`, `milSampleSeq`, `gpsEstimatedLiters`, `usingGpsFuelFallback`, and `gpsFallbackRateL100` into the defensive `snap` object (fixing silent `VehicleHealthMonitor` alerts, Check Engine badge, and GPS-fallback `≈` marker).
 - **EN:** **End-to-End `notifyListener() → snap → VehicleHealthMonitor` Automated Tests:** added full chain tests in `tests/Kc97TestSuite.java` verifying `115°C → car_overheat`, `11.5 V @ 800 RPM → car_battery`, `milOn=true → car_check_engine`, `90°C / 14.0 V → silence`, and GPS fallback snapshot propagation.
 - **EN:** **Android 8 Cgroup-Escaped OTA Installer & Visible Result Reporting (`OtaUpdater`):** escapes the app cgroup (`echo $$ > /acct/cgroup.procs`) before `pm install -r` so Android 8 never kills `/kuser/app/` sync or rollback, persists `ota_status.txt`, and displays a clear success/failure dialog on next `MainActivity` launch.

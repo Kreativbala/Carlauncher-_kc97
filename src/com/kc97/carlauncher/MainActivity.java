@@ -308,18 +308,6 @@ public class MainActivity extends Activity implements CockpitForegroundService.U
         requestPermissionsIfNeeded();
         CockpitForegroundService.startIfNeeded(this);
         applyBootSwappinessAsync();
-        final String otaResult = OtaUpdater.consumePendingOtaResult(this);
-        if (otaResult != null) {
-            handler.postDelayed(() -> {
-                if (!isFinishing()) {
-                    new AlertDialog.Builder(MainActivity.this, android.R.style.Theme_Material_Dialog_Alert)
-                            .setTitle("🚀 Результат обновления OTA")
-                            .setMessage(otaResult)
-                            .setPositiveButton("OK", null)
-                            .show();
-                }
-            }, 1500L);
-        }
         CarMediaListenerService.ensurePermissionAndBind(this);
 
         if (mapView != null) {
@@ -1892,6 +1880,22 @@ public class MainActivity extends Activity implements CockpitForegroundService.U
             getContentResolver().registerContentObserver(Settings.System.getUriFor("backcar_satus"), false, sysSettingsObserver);
         } catch (Throwable ignored) {}
         if (mapView != null) mapView.setPaused(false);
+        checkPendingOtaResult();
+    }
+
+    private void checkPendingOtaResult() {
+        final String otaResult = OtaUpdater.consumePendingOtaResult(this);
+        if (otaResult != null) {
+            handler.postDelayed(() -> {
+                if (!isFinishing() && activityResumed) {
+                    new AlertDialog.Builder(MainActivity.this, android.R.style.Theme_Material_Dialog_Alert)
+                            .setTitle("🚀 Результат обновления OTA")
+                            .setMessage(otaResult)
+                            .setPositiveButton("OK", null)
+                            .show();
+                }
+            }, 800L);
+        }
     }
 
     @Override

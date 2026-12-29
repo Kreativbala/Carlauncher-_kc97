@@ -687,7 +687,7 @@ public class CockpitForegroundService extends Service implements LocationListene
             PendingIntent pi = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_UPDATE_CURRENT);
             Notification n = nb
                     .setSmallIcon(android.R.drawable.ic_dialog_map)
-                    .setContentTitle(pausedSleep ? "KC97 Cockpit v4.2 — режим сна" : "KC97 Cockpit v4.2 активен")
+                    .setContentTitle(pausedSleep ? "KC97 Cockpit v4.2.1 — режим сна" : "KC97 Cockpit v4.2.1 активен")
                     .setContentText(pausedSleep
                             ? "Ожидание включения зажигания (ACC ON)"
                             : "Радар камер, контроль двигателя (≥108°C), OBD и охлаждение CPU")

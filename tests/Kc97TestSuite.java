@@ -106,6 +106,11 @@ public class Kc97TestSuite {
         check(otaSrc.contains("echo $$ > /acct/cgroup.procs") && otaSrc.contains("nohup sh -c")
                         && otaSrc.contains("ota_status.txt") && otaSrc.contains("am start -n com.kc97.carlauncher/.MainActivity"),
                 "OtaUpdater escapes Android 8 cgroup (/acct/cgroup.procs), logs ota_status.txt & auto-relaunches");
+        int onResIdx = mainSrc.indexOf("protected void onResume()");
+        int onPauseIdx = mainSrc.indexOf("protected void onPause()");
+        check(onResIdx > 0 && onPauseIdx > onResIdx && mainSrc.substring(onResIdx, onPauseIdx).contains("checkPendingOtaResult()"),
+                "MainActivity checks pending OTA result in onResume() (handles singleTask relaunch on OTA failure)");
+        check(OtaUpdater.compareVersions("4.2.1", "4.2") > 0, "OtaUpdater.compareVersions: 4.2.1 > 4.2");
 
         // 2. END-TO-END ObdBridgeManager.notifyListener() -> snap -> VehicleHealthMonitor.evaluate() chain!
         // Catches any missing field copy in notifyListener() (regression test for v4.0/v4.1 snap bug!)
