@@ -99,12 +99,124 @@ public class Kc97TestSuite {
                 "CockpitForegroundService listens to ACTION_SCREEN_ON and wakes autonomously");
         check(!svcSrc.contains("stopSelf();"),
                 "CockpitForegroundService pauses on sleep instead of calling stopSelf()");
+        check(svcSrc.contains("tripMaxSpeedKmh = 0;"),
+                "CockpitForegroundService resets tripMaxSpeedKmh on wakeFromAccSleep()");
 
         String otaSrc = new String(Files.readAllBytes(new File(repo, "src/com/kc97/carlauncher/OtaUpdater.java").toPath()), StandardCharsets.UTF_8);
-        check(otaSrc.contains("nohup sh -c") && otaSrc.contains("am start -n com.kc97.carlauncher/.MainActivity"),
-                "OtaUpdater launches detached root installer with /kuser/app sync & auto-relaunch");
+        check(otaSrc.contains("echo $$ > /acct/cgroup.procs") && otaSrc.contains("nohup sh -c")
+                        && otaSrc.contains("ota_status.txt") && otaSrc.contains("am start -n com.kc97.carlauncher/.MainActivity"),
+                "OtaUpdater escapes Android 8 cgroup (/acct/cgroup.procs), logs ota_status.txt & auto-relaunches");
 
-        // 2. VehicleHealthMonitor (distinct fresh ECU samples >= 108°C, alternator <12.2V >=8s, handbrake x3s, Check Engine no-spam)
+        // 2. END-TO-END ObdBridgeManager.notifyListener() -> snap -> VehicleHealthMonitor.evaluate() chain!
+        // Catches any missing field copy in notifyListener() (regression test for v4.0/v4.1 snap bug!)
+        SharedPreferences e2ePrefs = inMemoryPrefs();
+        ObdBridgeManager e2eObd = (ObdBridgeManager) u.allocateInstance(ObdBridgeManager.class);
+        Field fE2ePrefs = ObdBridgeManager.class.getDeclaredField("prefs"); fE2ePrefs.setAccessible(true); fE2ePrefs.set(e2eObd, e2ePrefs);
+        Field fE2eLock = ObdBridgeManager.class.getDeclaredField("statsLock"); fE2eLock.setAccessible(true); fE2eLock.set(e2eObd, new Object());
+        Field fE2eH = ObdBridgeManager.class.getDeclaredField("mainHandler"); fE2eH.setAccessible(true); fE2eH.set(e2eObd, new android.os.Handler());
+        ObdBridgeManager.ObdData e2eLatest = new ObdBridgeManager.ObdData();
+        Field fE2eLatest = ObdBridgeManager.class.getDeclaredField("latest"); fE2eLatest.setAccessible(true); fE2eLatest.set(e2eObd, e2eLatest);
+        final ObdBridgeManager.ObdData[] deliveredSnap = new ObdBridgeManager.ObdData[1];
+        Field fE2eListener = ObdBridgeManager.class.getDeclaredField("listener"); fE2eListener.setAccessible(true);
+        fE2eListener.set(e2eObd, (ObdBridgeManager.ObdListener) d -> deliveredSnap[0] = d);
+        Method mNotify = ObdBridgeManager.class.getDeclaredMethod("notifyListener"); mNotify.setAccessible(true);
+
+        // Verify ALL fields of ObdData are faithfully copied by notifyListener()
+        e2eLatest.connected = true; e2eLatest.ecuReady = true; e2eLatest.coolantTempC = 90; e2eLatest.rpm = 800;
+        e2eLatest.voltage = 14.0f; e2eLatest.milOn = false; e2eLatest.dtcCount = 0;
+        e2eLatest.coolantSampleSeq = 1; e2eLatest.voltageSampleSeq = 1; e2eLatest.milSampleSeq = 1;
+        e2eLatest.gpsEstimatedLiters = 0.42; e2eLatest.usingGpsFuelFallback = true; e2eLatest.gpsFallbackRateL100 = 9.1f;
+        mNotify.invoke(e2eObd);
+        check(deliveredSnap[0] != null && deliveredSnap[0] != e2eLatest, "notifyListener() delivers defensive snapshot");
+        check(deliveredSnap[0].coolantSampleSeq == 1 && deliveredSnap[0].voltageSampleSeq == 1 && deliveredSnap[0].milSampleSeq == 1
+                        && deliveredSnap[0].usingGpsFuelFallback && Math.abs(deliveredSnap[0].gpsEstimatedLiters - 0.42) < 1e-6,
+                "notifyListener() copies *SampleSeq, milOn/dtcCount, and GPS fallback fields into snap");
+
+        // Reflection parity check: EVERY non-static field of ObdData MUST be copied by notifyListener()!
+        ObdBridgeManager.ObdData sentinel = new ObdBridgeManager.ObdData();
+        int idxField = 1;
+        for (Field fd : ObdBridgeManager.ObdData.class.getDeclaredFields()) {
+            if (Modifier.isStatic(fd.getModifiers())) continue;
+            fd.setAccessible(true);
+            Class<?> tp = fd.getType();
+            if (tp == boolean.class) fd.setBoolean(sentinel, true);
+            else if (tp == int.class) fd.setInt(sentinel, 100 + idxField);
+            else if (tp == long.class) fd.setLong(sentinel, 1000L + idxField);
+            else if (tp == float.class) fd.setFloat(sentinel, 10.5f + idxField);
+            else if (tp == double.class) fd.setDouble(sentinel, 20.25 + idxField);
+            idxField++;
+        }
+        fE2eLatest.set(e2eObd, sentinel);
+        mNotify.invoke(e2eObd);
+        for (Field fd : ObdBridgeManager.ObdData.class.getDeclaredFields()) {
+            if (Modifier.isStatic(fd.getModifiers())) continue;
+            fd.setAccessible(true);
+            Object exp = fd.get(sentinel);
+            Object got = fd.get(deliveredSnap[0]);
+            check(Objects.equals(exp, got), "notifyListener() parity for ObdData." + fd.getName());
+        }
+        fE2eLatest.set(e2eObd, e2eLatest);
+
+        VehicleHealthMonitor e2eVhm = new VehicleHealthMonitor();
+        final List<String> e2eClips = new ArrayList<>();
+        VehicleHealthMonitor.AlertCallback e2eCb = (clip, phrase) -> e2eClips.add(clip);
+        long et = 20_000L;
+        // Normal 90°C & 14.0V & MIL OFF -> silence
+        for (int i = 1; i <= 3; i++) {
+            et += 5000L;
+            e2eLatest.coolantTempC = 90; e2eLatest.coolantSampleSeq = i;
+            e2eLatest.voltage = 14.0f; e2eLatest.voltageSampleSeq = i;
+            e2eLatest.milOn = false; e2eLatest.milSampleSeq = i;
+            mNotify.invoke(e2eObd);
+            ObdBridgeManager.ObdData s = deliveredSnap[0];
+            e2eVhm.evaluate(et, true, s.connected && s.ecuReady, s.coolantTempC, s.coolantSampleSeq,
+                    s.rpm, s.voltage, s.voltageSampleSeq, s.milOn, s.dtcCount, s.milSampleSeq, false, 60, e2eCb);
+        }
+        check(e2eClips.isEmpty(), "E2E notifyListener->VHM: 90C & 14.0V & MIL OFF stays silent");
+
+        // 115°C across 2 fresh notifyListener snapshots -> car_overheat!
+        for (int i = 4; i <= 5; i++) {
+            et += 5000L;
+            e2eLatest.coolantTempC = 115; e2eLatest.coolantSampleSeq = i;
+            mNotify.invoke(e2eObd);
+            ObdBridgeManager.ObdData s = deliveredSnap[0];
+            e2eVhm.evaluate(et, true, s.connected && s.ecuReady, s.coolantTempC, s.coolantSampleSeq,
+                    s.rpm, s.voltage, s.voltageSampleSeq, s.milOn, s.dtcCount, s.milSampleSeq, false, 60, e2eCb);
+        }
+        check(e2eClips.size() == 1 && VehicleHealthMonitor.CLIP_OVERHEAT.equals(e2eClips.get(0)),
+                "E2E notifyListener->VHM: 115C (2 fresh samples) fires car_overheat");
+
+        // 11.5V @ 800 RPM across 2 fresh notifyListener snapshots (>=8s) -> car_battery!
+        e2eClips.clear();
+        e2eLatest.coolantTempC = 90; e2eLatest.coolantSampleSeq = 6;
+        e2eLatest.rpm = 800; e2eLatest.voltage = 11.5f; e2eLatest.voltageSampleSeq = 6;
+        mNotify.invoke(e2eObd);
+        ObdBridgeManager.ObdData sB1 = deliveredSnap[0];
+        et += 1000L;
+        e2eVhm.evaluate(et, true, sB1.connected && sB1.ecuReady, sB1.coolantTempC, sB1.coolantSampleSeq,
+                sB1.rpm, sB1.voltage, sB1.voltageSampleSeq, sB1.milOn, sB1.dtcCount, sB1.milSampleSeq, false, 0, e2eCb);
+        e2eLatest.voltage = 11.5f; e2eLatest.voltageSampleSeq = 7;
+        mNotify.invoke(e2eObd);
+        ObdBridgeManager.ObdData sB2 = deliveredSnap[0];
+        et += 9000L;
+        e2eVhm.evaluate(et, true, sB2.connected && sB2.ecuReady, sB2.coolantTempC, sB2.coolantSampleSeq,
+                sB2.rpm, sB2.voltage, sB2.voltageSampleSeq, sB2.milOn, sB2.dtcCount, sB2.milSampleSeq, false, 0, e2eCb);
+        check(e2eClips.size() == 1 && VehicleHealthMonitor.CLIP_BATTERY.equals(e2eClips.get(0)),
+                "E2E notifyListener->VHM: 11.5V @ 800 RPM (>=8s) fires car_battery");
+
+        // milOn = true through real notifyListener() -> car_check_engine!
+        e2eClips.clear();
+        e2eLatest.voltage = 14.1f; e2eLatest.voltageSampleSeq = 8;
+        e2eLatest.milOn = true; e2eLatest.dtcCount = 2; e2eLatest.milSampleSeq = 8;
+        mNotify.invoke(e2eObd);
+        ObdBridgeManager.ObdData sMil = deliveredSnap[0];
+        et += 1000L;
+        e2eVhm.evaluate(et, true, sMil.connected && sMil.ecuReady, sMil.coolantTempC, sMil.coolantSampleSeq,
+                sMil.rpm, sMil.voltage, sMil.voltageSampleSeq, sMil.milOn, sMil.dtcCount, sMil.milSampleSeq, false, 0, e2eCb);
+        check(e2eClips.size() == 1 && VehicleHealthMonitor.CLIP_CHECK_ENGINE.equals(e2eClips.get(0)),
+                "E2E notifyListener->VHM: milOn=true fires car_check_engine");
+
+        // 2b. VehicleHealthMonitor unit edge cases (107°C silence, single-glitch rejection, 5 OBD reconnects)
         VehicleHealthMonitor vhm = new VehicleHealthMonitor();
         final List<String> firedClips = new ArrayList<>();
         VehicleHealthMonitor.AlertCallback cb = (clip, phrase) -> firedClips.add(clip);

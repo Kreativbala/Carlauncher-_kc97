@@ -1,6 +1,6 @@
 **🇬🇧 English** | **[🇷🇺 Русский](ARCHITECTURE.md)**
 
-# Technical Architecture — KC97 Cockpit Launcher (v4.1)
+# Technical Architecture — KC97 Cockpit Launcher (v4.2)
 
 ## 1. Target Platform & Design Philosophy
 
@@ -79,7 +79,7 @@ $$\text{Fuel Rate (L/h)} = \text{MAF}_{\text{est}} \cdot \frac{3600}{14.7 \cdot 
 - `< 50°C` — 🔵 Blue (`#38BDF8` / `#0D2842`)
 - `50 .. 98°C` — 🟢 Green (`#4ADE80` / `#0F2920`)
 - `99 .. 107°C` — 🟡 Yellow (`#FDE047` / `#3B2A0A`)
-- `≥ 108°C` — 🔴 Red (`#FCA5A5` / `#4C0D19`) + `car_overheat.mp3` voice alert after 3 s
+- `≥ 108°C` — 🔴 Red (`#FCA5A5` / `#4C0D19`) + `car_overheat.mp3` voice alert across ≥ 2 fresh `0105` samples
 
 ### Anti-Drift Speedometer Fusion, 3.5 s Watchdog & Tunnel Fallback (v3.2–v3.3)
 - **Pure Satellite `GPS_PROVIDER` Stream:** `NETWORK_PROVIDER` subscription is omitted to prevent 300–1500 m cell-tower jumps, and stale `getLastKnownLocation` (`> 4 s`) only pans the initial map preview (`setInitialPreviewCenter`) without setting `hasFix()`.
@@ -92,13 +92,13 @@ $$\text{Fuel Rate (L/h)} = \text{MAF}_{\text{est}} \cdot \frac{3600}{14.7 \cdot 
 
 ---
 
-## 6. Speed Camera Radar, Multi-Pole Intersection Deduplication & Background Service (v3.3–v3.5)
+## 6. Speed Camera Radar, Multi-Pole Intersection Deduplication & Background Service (v3.3–v4.2)
 
-- **Uninterrupted Background Operation (`CockpitForegroundService`):** an `IMPORTANCE_LOW` Foreground Service runs while `ACC` is ON and stops on `ACTION_SCREEN_OFF`, allowing `LocationManager` and the 1 Hz watchdog to keep running underneath Yandex Navigator or YouTube.
+- **Uninterrupted Background Operation & Autonomous Sleep/Wake (`CockpitForegroundService`):** an `IMPORTANCE_LOW` Foreground Service runs during `ACC ON`; on `ACTION_SCREEN_OFF` it **pauses instead of stopping** (shutting down GPS, OBD, logger, and 1 Hz watchdog at 0% CPU) and **wakes autonomously on `ACTION_SCREEN_ON`** (resetting `tripMaxSpeedKmh = 0`), even if Android destroyed `MainActivity` underneath Yandex Navigator or YouTube.
 - **3-Layer "1 Intersection = 1 Announcement" & Adaptive Curve Corridor:**
   1. **Adaptive Road-Corridor Cross-Track Filter (`computeDynamicCorridorHalfWidthM`, `sqrt(distNorm)`):** in addition to strict `±55°` front-hemisphere gating, lateral offset `crossTrackM = dist · sin(offBow)` scales `58 → 125 m` in city traffic (catching sharp `R = 300 m` curves at **`~255 m` / ~15 s at 60 km/h** while rejecting parallel city streets `≥ 166 m` away) and expands to `195 m` at `90 km/h @ 420 m` (catching `R = 500 m` highway curves at full `410–420 m`).
   2. **Intersection Cluster Cooldown (`190 m` + `16 s` gap):** announcing *«Впереди камера на 60»* automatically marks all 4–6 sibling corner poles within `190 m` as announced, unless an upcoming camera has a **stricter** positive limit (e.g., `40 km/h` school zone after `60`).
-  3. **Timestamped `# DB_EPOCH` Selection, Honest `SPEED=0` + `≥ 70 km/h` `over_gen.mp3` Alert:** unknown-limit intersection cameras retain `SPEED=0` (announcing generic *«Впереди камера»* normally and urgent `over_gen.mp3` + red banner above `≥ 70 km/h`); `reloadCameras()` compares `# DB_EPOCH` headers so newer APK assets override older `/sdcard` syncs and vice versa; all 66 voice MP3s are normalized to POSIX `/` `STORED` 4-byte `zipalign`ed entries.
+  3. **Timestamped `# DB_EPOCH` Selection, Honest `SPEED=0` + `≥ 70 km/h` `over_gen.mp3` Alert:** unknown-limit intersection cameras retain `SPEED=0` (announcing generic *«Впереди камера»* normally and urgent `over_gen.mp3` + red banner above `≥ 70 km/h`); `reloadCameras()` compares `# DB_EPOCH` headers so newer APK assets override older `/sdcard` syncs and vice versa; all 78 voice MP3s (66 speedcam + 12 vehicle health) are normalized to POSIX `/` `STORED` 4-byte `zipalign`ed entries.
 
 ---
 

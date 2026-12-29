@@ -208,6 +208,7 @@ public class CockpitForegroundService extends Service implements LocationListene
         if (!sleeping) return;
         Log.i(TAG, "ACC wake (ACTION_SCREEN_ON) -> autonomously resuming GPS, radar, OBD & thermal engine");
         sleeping = false;
+        tripMaxSpeedKmh = 0;
         a72ParkedByThermal = null;
         promoteToForeground(false);
         startLocationUpdates();
@@ -686,7 +687,7 @@ public class CockpitForegroundService extends Service implements LocationListene
             PendingIntent pi = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_UPDATE_CURRENT);
             Notification n = nb
                     .setSmallIcon(android.R.drawable.ic_dialog_map)
-                    .setContentTitle(pausedSleep ? "KC97 Cockpit v4.1 — режим сна" : "KC97 Cockpit v4.1 активен")
+                    .setContentTitle(pausedSleep ? "KC97 Cockpit v4.2 — режим сна" : "KC97 Cockpit v4.2 активен")
                     .setContentText(pausedSleep
                             ? "Ожидание включения зажигания (ACC ON)"
                             : "Радар камер, контроль двигателя (≥108°C), OBD и охлаждение CPU")

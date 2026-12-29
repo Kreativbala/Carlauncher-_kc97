@@ -1100,6 +1100,14 @@ public class ObdBridgeManager {
             snap.lastSpeedMs = latest.lastSpeedMs;
             snap.calibKm = latest.calibKm;
             snap.calibLiters = latest.calibLiters;
+            snap.milOn = latest.milOn;
+            snap.dtcCount = latest.dtcCount;
+            snap.coolantSampleSeq = latest.coolantSampleSeq;
+            snap.voltageSampleSeq = latest.voltageSampleSeq;
+            snap.milSampleSeq = latest.milSampleSeq;
+            snap.gpsEstimatedLiters = latest.gpsEstimatedLiters;
+            snap.usingGpsFuelFallback = latest.usingGpsFuelFallback;
+            snap.gpsFallbackRateL100 = latest.gpsFallbackRateL100;
         }
         mainHandler.post(() -> l.onObdUpdated(snap));
     }
