@@ -5,7 +5,7 @@
 **Ultra-lightweight dark automotive launcher for Android head units (KTE / KC97 / MT6797 / Android 8.0+)**  
 *Native Canvas Map, Traffic & SpeedCams (0 WebViews) • Auto-Connect Blue ELM327 v1.5 (`goc_spp`) • Full-Width 2-Row Media Deck with Like ♥ • Auto-Night Headlights*
 
-[![Version](https://img.shields.io/badge/version-4.0-00D4FF?style=for-the-badge)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-4.1-00D4FF?style=for-the-badge)](CHANGELOG.md)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-34D399?style=for-the-badge)](#requirements--build-from-source)
 [![APK Size](https://img.shields.io/badge/APK%20size-~1.8%20MB%20(78%20clips)-F59E0B?style=for-the-badge)](KC97-Cockpit-Launcher.apk)
 [![RAM Usage](https://img.shields.io/badge/RAM-~50%20MB%20(0%20WebViews)-8B5CF6?style=for-the-badge)](docs/ARCHITECTURE.en.md)
@@ -37,11 +37,11 @@ Many aftermarket Chinese Android head units (e.g., **KC97 / X20G_CJ01_KTE / Heli
 
 ---
 
-## Key Features (v4.0)
+## Key Features (v4.1)
 
-### New in v4.0 — Service-Owned Engine, Vehicle Health Voice Alerts, Diagnostics, Trip Summary, OTA & CI
-- **Full Background Engine in `CockpitForegroundService`:** GPS, OBD-II, speed camera radar, route tracker, CSV trip logger, vehicle health monitor, and `65°C` adaptive CPU cooling live inside `CockpitForegroundService` — running continuously even if Android destroys `MainActivity` under Yandex Navigator or YouTube.
-- **Offline Neural Vehicle Health Voice Alerts (`VehicleHealthMonitor`):** 12 new MP3 clips across all 3 Russian voices alert on engine overheat (**`coolant ≥ 108°C`** for 3 s), alternator charge loss (**`< 12.2 V`** at `≥ 600 RPM` for 8 s), raised handbrake while moving (**`≥ 12 km/h`** for 3 s), and active **Check Engine MIL (`PID 0101`)** paired with a tappable red **`⚠ Check`** badge (opens Car Scanner).
+### New in v4.0 – v4.1 — Service-Owned Engine, Vehicle Health Voice Alerts, Diagnostics, Trip Summary, OTA & CI
+- **Full Background Engine in `CockpitForegroundService` with Autonomous Sleep/Wake:** GPS, OBD-II, speed camera radar, route tracker, CSV trip logger, vehicle health monitor, and `65°C` adaptive CPU cooling live inside `CockpitForegroundService` — pausing cleanly on `ACTION_SCREEN_OFF` and waking autonomously on `ACTION_SCREEN_ON` even if Android destroyed `MainActivity` under Yandex Navigator.
+- **Offline Neural Vehicle Health Voice Alerts (`VehicleHealthMonitor`):** 12 new MP3 clips across all 3 Russian voices alert on engine overheat (**`coolant ≥ 108°C`** across ≥ 2 distinct fresh ECU readings), alternator charge loss (**`< 12.2 V`** ≥ 8 s), raised handbrake while moving (**`≥ 12 km/h`**), and active **Check Engine MIL (`PID 0101`)** (strictly once per ACC session, resilient to OBD reconnects) paired with a tappable red **`⚠ Check`** badge.
 - **1-Tap «Камеры здесь нет» Blacklist & Opt-In Speed Auto-Zoom:** tapping the camera alert banner hides false/removed cameras in `/sdcard/KC97MapCache/ignored_cameras.txt` (preserved across GitHub DB syncs); optional speed-based map zoom (`z15` city ↔ `z14` ↔ `z13` highway).
 - **4-Category Settings Hub, Live Diagnostics, Trip Summary, Crash Logs, JSON Backup & Signed OTA Updater:** clean 4-section settings menu, live subsystem health screen, Today / 7d / 30d trip summaries (km, L, KGS), `CrashHandler`, `BackupManager` JSON export/import, and 1-tap GitHub Releases `OtaUpdater` with SHA-256 certificate verification and `.bak` rollback.
 - **Automated Test Suite & GitHub Actions CI:** [`tests/Kc97TestSuite.java`](tests/Kc97TestSuite.java) and [`.github/workflows/ci.yml`](.github/workflows/ci.yml) compile, sign, verify, and test every commit automatically.

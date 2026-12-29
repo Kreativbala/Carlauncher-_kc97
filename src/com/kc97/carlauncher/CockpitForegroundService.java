@@ -81,11 +81,10 @@ public class CockpitForegroundService extends Service implements LocationListene
     }
 
     public static void stopOnSleep(Context ctx) {
-        if (ctx == null) return;
-        try {
-            Context app = ctx.getApplicationContext();
-            app.stopService(new Intent(app, CockpitForegroundService.class));
-        } catch (Throwable ignored) {}
+        CockpitForegroundService svc = instance;
+        if (svc != null) {
+            svc.pauseForAccSleep();
+        }
     }
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -147,10 +146,13 @@ public class CockpitForegroundService extends Service implements LocationListene
                     healthVoiceOn,
                     obdEcuReady && od != null,
                     od != null ? od.coolantTempC : -999,
+                    od != null ? od.coolantSampleSeq : 0,
                     od != null ? od.rpm : 0,
                     od != null ? od.voltage : 0f,
+                    od != null ? od.voltageSampleSeq : 0,
                     od != null && od.milOn,
                     od != null ? od.dtcCount : 0,
+                    od != null ? od.milSampleSeq : 0,
                     handbrake,
                     currentSpeedKmh,
                     (clipKey, phrase) -> {
@@ -180,19 +182,59 @@ public class CockpitForegroundService extends Service implements LocationListene
         @Override
         public void onReceive(Context context, Intent intent) {
             if (intent == null) return;
-            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
-                Log.i(TAG, "ACC sleep (ACTION_SCREEN_OFF) -> cleanly shutting down background engine");
-                sleeping = true;
-                handler.removeCallbacks(watchdogTask);
-                stopLocationUpdates();
-                CarMediaListenerService.pauseAllActiveOnSleep(CockpitForegroundService.this);
-                if (obdManager != null) obdManager.onAccSleep();
-                if (tripLogger != null) tripLogger.close();
-                healthMonitor.resetSession();
-                stopSelf();
+            String act = intent.getAction();
+            if (Intent.ACTION_SCREEN_OFF.equals(act)) {
+                pauseForAccSleep();
+            } else if (Intent.ACTION_SCREEN_ON.equals(act)) {
+                wakeFromAccSleep();
             }
         }
     };
+
+    private void pauseForAccSleep() {
+        if (sleeping) return;
+        Log.i(TAG, "ACC sleep (ACTION_SCREEN_OFF) -> pausing background engine (service stays alive for ACTION_SCREEN_ON)");
+        sleeping = true;
+        handler.removeCallbacks(watchdogTask);
+        stopLocationUpdates();
+        CarMediaListenerService.pauseAllActiveOnSleep(this);
+        if (obdManager != null) obdManager.onAccSleep();
+        if (tripLogger != null) tripLogger.close();
+        healthMonitor.resetSession();
+        promoteToForeground(true);
+    }
+
+    private void wakeFromAccSleep() {
+        if (!sleeping) return;
+        Log.i(TAG, "ACC wake (ACTION_SCREEN_ON) -> autonomously resuming GPS, radar, OBD & thermal engine");
+        sleeping = false;
+        a72ParkedByThermal = null;
+        promoteToForeground(false);
+        startLocationUpdates();
+        handler.removeCallbacks(watchdogTask);
+        handler.postDelayed(watchdogTask, 1000L);
+        evaluateAdaptiveCpuCooling(readCpuTempC());
+        if (obdManager != null) {
+            handler.postDelayed(() -> {
+                if (obdManager != null && !sleeping) obdManager.onAccWake();
+            }, 3500L);
+        }
+    }
+
+    /** Reloads all runtime subsystems immediately after BackupManager.importBackup() so running OBD never overwrites restored stats! */
+    public void reloadAfterBackupRestore() {
+        if (obdManager != null) {
+            obdManager.reloadStatsFromPrefs();
+            String mac = prefs != null ? prefs.getString(MainActivity.KEY_OBD_MAC, ObdBridgeManager.DEFAULT_OBD_MAC) : "";
+            obdManager.setCustomObdMac(mac);
+        }
+        if (speedCameraManager != null) {
+            speedCameraManager.reloadPreferencesAndCameras();
+        }
+        onCoolingPreferenceChanged();
+        UiObserver obs = uiObserver;
+        if (obs != null) pushSnapshotToObserver(obs);
+    }
 
     @Override
     public void onCreate() {
@@ -202,7 +244,7 @@ public class CockpitForegroundService extends Service implements LocationListene
         serviceStartedElapsedMs = SystemClock.elapsedRealtime();
         prefs = getSharedPreferences("kc97_cockpit", MODE_PRIVATE);
 
-        promoteToForeground();
+        promoteToForeground(false);
 
         speedCameraManager = new SpeedCameraManager(this);
         routeManager = new RouteManager(this);
@@ -217,7 +259,10 @@ public class CockpitForegroundService extends Service implements LocationListene
         obdManager.start();
 
         try {
-            registerReceiver(sleepReceiver, new IntentFilter(Intent.ACTION_SCREEN_OFF));
+            IntentFilter powerFilter = new IntentFilter();
+            powerFilter.addAction(Intent.ACTION_SCREEN_OFF);
+            powerFilter.addAction(Intent.ACTION_SCREEN_ON);
+            registerReceiver(sleepReceiver, powerFilter);
         } catch (Throwable ignored) {}
 
         startLocationUpdates();
@@ -228,7 +273,7 @@ public class CockpitForegroundService extends Service implements LocationListene
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         sleeping = false;
-        promoteToForeground();
+        promoteToForeground(false);
         startLocationUpdates();
         handler.removeCallbacks(watchdogTask);
         handler.postDelayed(watchdogTask, 1000L);
@@ -283,7 +328,10 @@ public class CockpitForegroundService extends Service implements LocationListene
     }
 
     public void onAccWakeFromActivity() {
-        sleeping = false;
+        if (sleeping) {
+            wakeFromAccSleep();
+            return;
+        }
         a72ParkedByThermal = null;
         startLocationUpdates();
         handler.removeCallbacks(watchdogTask);
@@ -615,7 +663,7 @@ public class CockpitForegroundService extends Service implements LocationListene
         }, "KC97-CpuCool").start();
     }
 
-    private void promoteToForeground() {
+    private void promoteToForeground(boolean pausedSleep) {
         try {
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             Notification.Builder nb;
@@ -638,8 +686,10 @@ public class CockpitForegroundService extends Service implements LocationListene
             PendingIntent pi = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_UPDATE_CURRENT);
             Notification n = nb
                     .setSmallIcon(android.R.drawable.ic_dialog_map)
-                    .setContentTitle("KC97 Cockpit v4.0 активен")
-                    .setContentText("Радар камер, контроль двигателя (≥108°C), OBD и охлаждение CPU")
+                    .setContentTitle(pausedSleep ? "KC97 Cockpit v4.1 — режим сна" : "KC97 Cockpit v4.1 активен")
+                    .setContentText(pausedSleep
+                            ? "Ожидание включения зажигания (ACC ON)"
+                            : "Радар камер, контроль двигателя (≥108°C), OBD и охлаждение CPU")
                     .setContentIntent(pi)
                     .setOngoing(true)
                     .build();

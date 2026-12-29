@@ -112,7 +112,7 @@ public class BackupManager {
                         else if ("s".equals(t)) ed.putString(k, item.optString("v", ""));
                         keysRestored++;
                     }
-                    ed.apply();
+                    ed.commit();
                 }
             }
 
@@ -126,7 +126,7 @@ public class BackupManager {
             if (!iCams.isEmpty()) {
                 NativeMapView.writeFileAtomically(new File(mapCache, "ignored_cameras.txt"), iCams.getBytes(StandardCharsets.UTF_8));
             }
-            return "Восстановлено параметров: " + keysRestored + " (перезапустите экран или переподключите OBD)";
+            return "Восстановлено параметров: " + keysRestored + " (все модули обновлены!)";
         } catch (Throwable e) {
             return "Ошибка восстановления: " + e.getMessage();
         }

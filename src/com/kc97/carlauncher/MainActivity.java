@@ -2096,7 +2096,7 @@ public class MainActivity extends Activity implements CockpitForegroundService.U
         int crashCount = CrashHandler.getCrashLogCount(this);
         boolean wifiAdb = prefs != null && prefs.getBoolean(KEY_WIFI_ADB, false);
         String[] items = {
-                "🩺 Диагностика всех модулей (живой статус)",
+                "📊 Диагностика всех модулей (живой статус)",
                 "🚀 Проверить обновление с GitHub (OTA)",
                 "💾 Сохранить резервную копию настроек (бэкап)",
                 "♻ Восстановить настройки из бэкапа",
@@ -2115,10 +2115,17 @@ public class MainActivity extends Activity implements CockpitForegroundService.U
                         Toast.makeText(this, res, Toast.LENGTH_LONG).show();
                     } else if (which == 3) {
                         String res = BackupManager.importBackup(this);
-                        if (speedCameraManager != null) {
-                            speedCameraManager.reloadCameras();
-                            refreshCamerasOnMap();
+                        CockpitForegroundService svc = CockpitForegroundService.getInstance();
+                        if (svc != null) {
+                            svc.reloadAfterBackupRestore();
+                        } else if (speedCameraManager != null) {
+                            speedCameraManager.reloadPreferencesAndCameras();
                         }
+                        applyTopRowOrder();
+                        if (mapView != null && prefs != null) {
+                            mapView.setAutoZoomBySpeed(prefs.getBoolean(KEY_AUTO_ZOOM, false));
+                        }
+                        refreshCamerasOnMap();
                         Toast.makeText(this, res, Toast.LENGTH_LONG).show();
                     } else if (which == 4) {
                         if (tripLogger != null) {
@@ -2178,7 +2185,7 @@ public class MainActivity extends Activity implements CockpitForegroundService.U
                 + "📁 Логи: CSV " + csvCnt + " • Краш-логи: " + crashCnt + "\n"
                 + "🎵 Медиа-служба: " + (CarMediaListenerService.isConnected() ? "ПОДКЛЮЧЕНА" : "переподключение");
         new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-                .setTitle("🩺 Диагностика KC97 Cockpit")
+                .setTitle("📊 Диагностика KC97 Cockpit")
                 .setMessage(msg)
                 .setPositiveButton("Закрыть", null)
                 .show();

@@ -151,7 +151,10 @@ public class OtaUpdater {
 
                 MAIN.post(() -> cb.onProgress("Резервное копирование и установка " + info.tagName + "…"));
                 String apkPath = readyApk.getAbsolutePath();
-                String script =
+                String logPath = new File(CrashHandler.getLogDir(ctx), "ota_last.log").getAbsolutePath();
+                // Launch the root installer detached (nohup ... &) so `pm install -r` killing our app process
+                // NEVER aborts syncing /kuser/app/KC97CarLauncher.apk, rollback, or automatic relaunch!
+                String innerScript =
                         "APK=\"$1\"; "
                         + "SYS=/kuser/app/KC97CarLauncher/KC97CarLauncher.apk; "
                         + "BAK=/kuser/app/KC97CarLauncher/KC97CarLauncher.apk.bak; "
@@ -160,18 +163,19 @@ public class OtaUpdater {
                         + "if pm install -r \"$APK\"; then "
                         + "  cp \"$APK\" \"$SYS\" && chmod 0644 \"$SYS\" && rm -f \"$BAK\" \"$APK\"; "
                         + "  cmd package compile -m speed-profile -f com.kc97.carlauncher >/dev/null 2>&1; "
-                        + "  exit 0; "
+                        + "  am start -n com.kc97.carlauncher/.MainActivity >/dev/null 2>&1; "
                         + "else "
                         + "  if [ -f \"$BAK\" ]; then cp \"$BAK\" \"$SYS\" && chmod 0644 \"$SYS\"; fi; "
-                        + "  exit 1; "
+                        + "  am start -n com.kc97.carlauncher/.MainActivity >/dev/null 2>&1; "
                         + "fi";
+                String launcher = "nohup sh -c \"$1\" -- \"$2\" >\"$3\" 2>&1 </dev/null &";
 
-                Process p = Runtime.getRuntime().exec(new String[]{"su", "0", "sh", "-c", script, "--", apkPath});
+                Process p = Runtime.getRuntime().exec(new String[]{"su", "0", "sh", "-c", launcher, "--", innerScript, apkPath, logPath});
                 int exit = p.waitFor();
                 if (exit != 0) {
-                    throw new Exception("pm install завершился с кодом " + exit + " (выполнен откат)");
+                    throw new Exception("Не удалось запустить фоновый установщик (код " + exit + ")");
                 }
-                MAIN.post(() -> cb.onDone(true, "Обновлено до " + info.tagName + "! Перезапускаю лаунчер…"));
+                MAIN.post(() -> cb.onDone(true, "Установка " + info.tagName + " запущена! Лаунчер сам перезапустится через 5–10 с."));
             } catch (Throwable e) {
                 try { tmpApk.delete(); } catch (Throwable ignored) {}
                 Log.w(TAG, "OTA install failed: " + e.getMessage());

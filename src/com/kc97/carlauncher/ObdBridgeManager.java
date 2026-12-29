@@ -90,6 +90,9 @@ public class ObdBridgeManager {
         public float gpsFallbackRateL100 = 8.8f;
         public boolean milOn = false;       // PID 0101 bit 7: Check Engine MIL active
         public int dtcCount = 0;            // PID 0101 bits 0..6: number of emission DTCs
+        public int coolantSampleSeq = 0;    // monotonic counter incremented ONLY on fresh 0105 parse
+        public int voltageSampleSeq = 0;    // monotonic counter incremented ONLY on fresh ATRV parse
+        public int milSampleSeq = 0;        // monotonic counter incremented ONLY on fresh 0101 parse
     }
 
     public interface ObdListener {
@@ -167,6 +170,29 @@ public class ObdBridgeManager {
             recomputeAvgLocked();
         }
         refreshObdMacFromBtConf();
+    }
+
+    /** Reloads persistent odometer, liters, calibration window, engine volume & fuel trim after backup restore. */
+    public void reloadStatsFromPrefs() {
+        synchronized (statsLock) {
+            latest.totalKm = Double.longBitsToDouble(prefs.getLong(KEY_TOTAL_KM, Double.doubleToRawLongBits(0.0)));
+            latest.totalLiters = Double.longBitsToDouble(prefs.getLong(KEY_TOTAL_LITERS, Double.doubleToRawLongBits(0.0)));
+            latest.gpsEstimatedLiters = Double.longBitsToDouble(prefs.getLong(KEY_GPS_EST_LITERS, Double.doubleToRawLongBits(0.0)));
+            engineVolL = prefs.getFloat(KEY_ENGINE_VOL, 2.0f);
+            latest.engineVolL = engineVolL;
+            fuelTrimPct = clampTrim(prefs.getInt(KEY_FUEL_TRIM_PCT, 0));
+            latest.fuelTrimPct = fuelTrimPct;
+            if (prefs.contains(KEY_CALIB_LITERS)) {
+                latest.calibKm = Double.longBitsToDouble(prefs.getLong(KEY_CALIB_KM, Double.doubleToRawLongBits(0.0)));
+                latest.calibLiters = Double.longBitsToDouble(prefs.getLong(KEY_CALIB_LITERS, Double.doubleToRawLongBits(0.0)));
+            } else {
+                latest.calibKm = latest.totalKm;
+                latest.calibLiters = latest.totalLiters;
+            }
+            latest.usingGpsFuelFallback = latest.gpsEstimatedLiters > 0.05 && !latest.ecuReady;
+            recomputeAvgLocked();
+        }
+        notifyListener();
     }
 
     public static String sanitizeMac(String raw) {
@@ -922,6 +948,7 @@ public class ObdBridgeManager {
             Matcher m = VOLT_PATTERN.matcher(vResp);
             if (m.find()) {
                 latest.voltage = Float.parseFloat(m.group(1));
+                latest.voltageSampleSeq++;
                 return true;
             }
             return vResp.contains(">");
@@ -949,6 +976,7 @@ public class ObdBridgeManager {
         int cool = parseSingleByte(coolResp, "4105");
         if (cool >= 0) {
             latest.coolantTempC = cool - 40;
+            latest.coolantSampleSeq++;
             int iat = parseSingleByte(sendCmd(in, out, "010F", 2000), "410F");
             if (iat >= 0) lastIatC = iat - 40;
             // Fuel system status (open/closed loop) for warm-up enrichment (0100=BE.. -> 0103 supported)
@@ -959,6 +987,7 @@ public class ObdBridgeManager {
             if (mil != null) {
                 latest.milOn = mil[0] != 0;
                 latest.dtcCount = mil[1];
+                latest.milSampleSeq++;
             }
             return true;
         }

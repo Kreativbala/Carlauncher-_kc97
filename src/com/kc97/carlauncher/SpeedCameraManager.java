@@ -108,10 +108,10 @@ public class SpeedCameraManager {
     private static final double INTERSECTION_CLUSTER_RADIUS_M = 190.0;
     private static final long MIN_ADVANCE_GAP_MS = 16_000L;
 
-    private static class IgnoredEntry {
-        final double lat, lon;
-        final int dirType, direction;
-        IgnoredEntry(double lat, double lon, int dirType, int direction) {
+    public static class IgnoredEntry {
+        public final double lat, lon;
+        public final int dirType, direction;
+        public IgnoredEntry(double lat, double lon, int dirType, int direction) {
             this.lat = lat; this.lon = lon; this.dirType = dirType; this.direction = direction;
         }
     }
@@ -278,21 +278,43 @@ public class SpeedCameraManager {
                 + " (source=" + lastDbSource + ", ignored=" + ignoredCount + ")");
     }
 
+    /** Reloads voice/margin preferences from SharedPreferences + reloads camera & ignored lists after backup restore. */
+    public void reloadPreferencesAndCameras() {
+        if (prefs != null) {
+            overspeedMargin = Math.max(0, Math.min(20, prefs.getInt(KEY_MARGIN, 9)));
+            audioEnabled = prefs.getBoolean(KEY_AUDIO, true);
+            voiceEnabled = prefs.getBoolean(KEY_VOICE, true);
+            voicePack = normalizeVoicePack(prefs.getString(KEY_VOICE_PACK, VOICE_ALISA));
+        }
+        reloadCameras();
+    }
+
     private List<IgnoredEntry> loadIgnoredEntries() {
+        return loadIgnoredEntriesFromFile(ignoredDbFile);
+    }
+
+    /** Resilient per-line parser for ignored_cameras.txt: a malformed line is skipped without aborting later lines. */
+    public static List<IgnoredEntry> loadIgnoredEntriesFromFile(File file) {
         List<IgnoredEntry> out = new ArrayList<>();
-        if (ignoredDbFile == null || !ignoredDbFile.exists() || ignoredDbFile.length() < 8) return out;
-        try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(ignoredDbFile), StandardCharsets.UTF_8))) {
+        if (file == null || !file.exists() || file.length() < 8) return out;
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
             String line;
             while ((line = br.readLine()) != null) {
                 line = line.trim();
                 if (line.isEmpty() || line.startsWith("#")) continue;
                 String[] p = line.split(",");
                 if (p.length >= 4) {
-                    double lon = Double.parseDouble(p[0].trim());
-                    double lat = Double.parseDouble(p[1].trim());
-                    int dt = Integer.parseInt(p[2].trim());
-                    int dr = Integer.parseInt(p[3].trim());
-                    out.add(new IgnoredEntry(lat, lon, dt, dr));
+                    try {
+                        double lon = Double.parseDouble(p[0].trim());
+                        double lat = Double.parseDouble(p[1].trim());
+                        int dt = Integer.parseInt(p[2].trim());
+                        int dr = Integer.parseInt(p[3].trim());
+                        if (Math.abs(lat) <= 90.0 && Math.abs(lon) <= 180.0) {
+                            out.add(new IgnoredEntry(lat, lon, dt, dr));
+                        }
+                    } catch (Throwable ignoredLine) {
+                        // Skip only the malformed line; preserve all valid entries after it!
+                    }
                 }
             }
         } catch (Throwable ignored) {}

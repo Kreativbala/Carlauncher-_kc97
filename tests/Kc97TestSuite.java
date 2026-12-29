@@ -94,61 +94,93 @@ public class Kc97TestSuite {
             check(!(Boolean) isValidIpv4.invoke(null, bad), "IPv4 validator rejects payload: " + bad);
         }
 
-        // 2. VehicleHealthMonitor (Overheat STRICTLY >= 108°C x3s, Battery <12.2V x8s, Handbrake >=12 km/h x3s, Check Engine 0101)
+        String svcSrc = new String(Files.readAllBytes(new File(repo, "src/com/kc97/carlauncher/CockpitForegroundService.java").toPath()), StandardCharsets.UTF_8);
+        check(svcSrc.contains("Intent.ACTION_SCREEN_ON") && svcSrc.contains("wakeFromAccSleep()"),
+                "CockpitForegroundService listens to ACTION_SCREEN_ON and wakes autonomously");
+        check(!svcSrc.contains("stopSelf();"),
+                "CockpitForegroundService pauses on sleep instead of calling stopSelf()");
+
+        String otaSrc = new String(Files.readAllBytes(new File(repo, "src/com/kc97/carlauncher/OtaUpdater.java").toPath()), StandardCharsets.UTF_8);
+        check(otaSrc.contains("nohup sh -c") && otaSrc.contains("am start -n com.kc97.carlauncher/.MainActivity"),
+                "OtaUpdater launches detached root installer with /kuser/app sync & auto-relaunch");
+
+        // 2. VehicleHealthMonitor (distinct fresh ECU samples >= 108°C, alternator <12.2V >=8s, handbrake x3s, Check Engine no-spam)
         VehicleHealthMonitor vhm = new VehicleHealthMonitor();
         final List<String> firedClips = new ArrayList<>();
         VehicleHealthMonitor.AlertCallback cb = (clip, phrase) -> firedClips.add(clip);
         long t = 10_000L;
-        // 107°C must NEVER trigger overheat alert (user threshold is >= 108°C!)
-        for (int i = 0; i < 6; i++) {
-            t += 1000L;
-            vhm.evaluate(t, true, true, 107, 2200, 14.1f, false, 0, false, 60, cb);
+        // 107°C across 6 distinct ECU readings must NEVER trigger overheat alert (user threshold is strictly >= 108°C!)
+        for (int i = 1; i <= 6; i++) {
+            t += 5000L;
+            vhm.evaluate(t, true, true, 107, i, 2200, 14.1f, i, false, 0, i, false, 60, cb);
         }
-        check(firedClips.isEmpty(), "VehicleHealthMonitor: 107°C does NOT trigger overheat alert (threshold is strictly >= 108°C)");
+        check(firedClips.isEmpty(), "VehicleHealthMonitor: 107°C across 6 distinct readings does NOT trigger overheat");
 
-        // 108°C for 3 consecutive seconds -> triggers car_overheat!
-        for (int i = 0; i < 3; i++) {
+        // Single glitchy 115°C reading repeated 5 times with SAME coolantSeq=7 must NEVER trigger overheat!
+        for (int i = 0; i < 5; i++) {
             t += 1000L;
-            vhm.evaluate(t, true, true, 108, 2200, 14.1f, false, 0, false, 60, cb);
+            vhm.evaluate(t, true, true, 115, 7, 2200, 14.1f, 7, false, 0, 7, false, 60, cb);
         }
+        check(firedClips.isEmpty(), "VehicleHealthMonitor: single 115°C glitch (same coolantSeq) rejected");
+        // Next fresh reading returns to 92°C -> resets streak
+        t += 5000L;
+        vhm.evaluate(t, true, true, 92, 8, 2200, 14.1f, 8, false, 0, 8, false, 60, cb);
+        check(firedClips.isEmpty(), "VehicleHealthMonitor: recovery to 92°C keeps overheat silent");
+
+        // Two consecutive DISTINCT fresh ECU readings >= 108°C -> fires car_overheat!
+        t += 5000L;
+        vhm.evaluate(t, true, true, 108, 9, 2200, 14.1f, 9, false, 0, 9, false, 60, cb);
+        check(firedClips.isEmpty(), "VehicleHealthMonitor: 1st distinct 108°C reading waits for confirmation");
+        t += 5000L;
+        vhm.evaluate(t, true, true, 108, 10, 2200, 14.1f, 10, false, 0, 10, false, 60, cb);
         check(firedClips.size() == 1 && VehicleHealthMonitor.CLIP_OVERHEAT.equals(firedClips.get(0)),
-                "VehicleHealthMonitor: >= 108°C for 3s fires car_overheat");
+                "VehicleHealthMonitor: 2 consecutive distinct >= 108°C readings fire car_overheat");
 
-        // Alternator failure (<12.2V @ 1500 RPM for 8s) -> triggers car_battery!
+        // Alternator failure: single reading repeated 10s must NOT fire; 2 distinct readings >= 8s apart fires car_battery!
         firedClips.clear();
-        for (int i = 0; i < 8; i++) {
+        for (int i = 0; i < 10; i++) {
             t += 1000L;
-            vhm.evaluate(t, true, true, 90, 1500, 11.9f, false, 0, false, 40, cb);
+            vhm.evaluate(t, true, true, 90, 11, 1500, 11.9f, 11, false, 0, 11, false, 40, cb);
         }
+        check(firedClips.isEmpty(), "VehicleHealthMonitor: single <12.2V glitch (same voltageSeq) rejected");
+        t += 1000L;
+        vhm.evaluate(t, true, true, 90, 12, 1500, 11.8f, 12, false, 0, 12, false, 40, cb);
         check(firedClips.size() == 1 && VehicleHealthMonitor.CLIP_BATTERY.equals(firedClips.get(0)),
-                "VehicleHealthMonitor: <12.2V @ >=600 RPM for 8s fires car_battery");
+                "VehicleHealthMonitor: >=2 distinct <12.2V readings sustained >=8s fire car_battery");
 
         // Handbrake raised while moving (>=12 km/h for 3s) -> triggers car_handbrake!
         firedClips.clear();
         for (int i = 0; i < 3; i++) {
             t += 1000L;
-            vhm.evaluate(t, true, true, 90, 1800, 14.0f, false, 0, true, 25, cb);
+            vhm.evaluate(t, true, true, 90, 13, 1800, 14.0f, 13, false, 0, 13, true, 25, cb);
         }
         check(firedClips.size() == 1 && VehicleHealthMonitor.CLIP_HANDBRAKE.equals(firedClips.get(0)),
                 "VehicleHealthMonitor: raised handbrake @ >=12 km/h for 3s fires car_handbrake");
 
-        // Check Engine MIL (PID 0101) announces once per session
+        // Check Engine MIL (PID 0101): 5 OBD disconnects & reconnects must produce STRICTLY ONE announcement!
         firedClips.clear();
+        int milSeq = 20;
         t += 1000L;
-        vhm.evaluate(t, true, true, 90, 800, 14.0f, true, 2, false, 0, cb);
-        t += 1000L;
-        vhm.evaluate(t, true, true, 90, 800, 14.0f, true, 2, false, 0, cb);
+        vhm.evaluate(t, true, true, 90, 14, 800, 14.0f, 14, true, 2, ++milSeq, false, 0, cb);
+        for (int reconn = 0; reconn < 5; reconn++) {
+            // Simulate OBD drop (ecuReady=false, milOn=false) then reconnect with active MIL
+            t += 2000L;
+            vhm.evaluate(t, true, false, -999, 14, 0, 0f, 14, false, 0, milSeq, false, 0, cb);
+            t += 2000L;
+            vhm.evaluate(t, true, true, 90, 15 + reconn, 800, 14.0f, 15 + reconn, true, 2, ++milSeq, false, 0, cb);
+        }
         check(firedClips.size() == 1 && VehicleHealthMonitor.CLIP_CHECK_ENGINE.equals(firedClips.get(0)),
-                "VehicleHealthMonitor: Check Engine MIL fires car_check_engine strictly once per session");
+                "VehicleHealthMonitor: Check Engine MIL fires strictly once across 5 OBD reconnects");
 
-        // 3. ObdBridgeManager PID 0101 parser & Multi-tank calibration & GPS fallback '≈'
+        // 3. ObdBridgeManager PID 0101 parser, Multi-tank calibration, GPS fallback '≈', & Backup Reload
         int[] milOff = ObdBridgeManager.parseMilStatus("410100076500>");
         int[] milOn2 = ObdBridgeManager.parseMilStatus("410182076500>");
         check(milOff != null && milOff[0] == 0 && milOff[1] == 0, "OBD 0101 parser: MIL OFF (0x00)");
         check(milOn2 != null && milOn2[0] == 1 && milOn2[1] == 2, "OBD 0101 parser: MIL ON + 2 DTCs (0x82)");
 
+        SharedPreferences obdPrefs = inMemoryPrefs();
         ObdBridgeManager obd = (ObdBridgeManager) u.allocateInstance(ObdBridgeManager.class);
-        Field fPrefs = ObdBridgeManager.class.getDeclaredField("prefs"); fPrefs.setAccessible(true); fPrefs.set(obd, inMemoryPrefs());
+        Field fPrefs = ObdBridgeManager.class.getDeclaredField("prefs"); fPrefs.setAccessible(true); fPrefs.set(obd, obdPrefs);
         Field fStatsLock = ObdBridgeManager.class.getDeclaredField("statsLock"); fStatsLock.setAccessible(true); fStatsLock.set(obd, new Object());
         Field fObdH = ObdBridgeManager.class.getDeclaredField("mainHandler"); fObdH.setAccessible(true); fObdH.set(obd, new android.os.Handler());
         ObdBridgeManager.ObdData latest = new ObdBridgeManager.ObdData();
@@ -159,6 +191,24 @@ public class Kc97TestSuite {
         check(obd.calibrateFromPump(38.5) == 10, "OBD Tank 2 repeat calibration without manual reset stays +10%");
         for (int k = 0; k < 67; k++) obd.onGpsSample(54.0f, 5.0f, 15.0);
         check(latest.usingGpsFuelFallback && latest.gpsEstimatedLiters > 0.08, "OBD GPS-only fallback marks approx ('≈') fuel estimate");
+
+        // Verify Backup restore reloads live OBD stats instead of being overwritten by stale RAM
+        obdPrefs.edit()
+                .putLong("total_km", Double.doubleToRawLongBits(555.5))
+                .putLong("total_liters", Double.doubleToRawLongBits(61.2))
+                .putInt("fuel_trim_pct", -5)
+                .commit();
+        obd.reloadStatsFromPrefs();
+        check(Math.abs(latest.totalKm - 555.5) < 0.01 && Math.abs(obd.getTotalLiters() - 61.2) < 0.01 && obd.getFuelTrimPct() == -5,
+                "ObdBridgeManager.reloadStatsFromPrefs() restores odometer/liters/trim into live RAM");
+
+        // Verify corrupt middle line in ignored_cameras.txt does NOT drop valid entries after it!
+        File badIgnore = new File(System.getProperty("java.io.tmpdir"), "kc97_ci_ignored.txt");
+        Files.write(badIgnore.toPath(),
+                ("74.60100,42.87500,1,90\nCORRUPT_LINE,abc,def,ghi\n74.61200,42.87600,0,0\n").getBytes(StandardCharsets.UTF_8));
+        List<SpeedCameraManager.IgnoredEntry> parsedIg = SpeedCameraManager.loadIgnoredEntriesFromFile(badIgnore);
+        badIgnore.delete();
+        check(parsedIg.size() == 2, "SpeedCameraManager.loadIgnoredEntriesFromFile skips corrupt line and preserves entries after it");
 
         // 4. RouteManager 250 km decimated highway simulation (0 false reroutes)
         RouteManager rm = (RouteManager) u.allocateInstance(RouteManager.class);
