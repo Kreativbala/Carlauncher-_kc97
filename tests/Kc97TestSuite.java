@@ -110,7 +110,12 @@ public class Kc97TestSuite {
         int onPauseIdx = mainSrc.indexOf("protected void onPause()");
         check(onResIdx > 0 && onPauseIdx > onResIdx && mainSrc.substring(onResIdx, onPauseIdx).contains("checkPendingOtaResult()"),
                 "MainActivity checks pending OTA result in onResume() (handles singleTask relaunch on OTA failure)");
-        check(OtaUpdater.compareVersions("4.2.1", "4.2") > 0, "OtaUpdater.compareVersions: 4.2.1 > 4.2");
+        String mediaSrc = new String(Files.readAllBytes(new File(repo, "src/com/kc97/carlauncher/CarMediaListenerService.java").toPath()), StandardCharsets.UTF_8);
+        int coldIdx = mediaSrc.indexOf("private static void coldWakeAndPlay");
+        int mbIdx = mediaSrc.indexOf("new MediaBrowser(", coldIdx);
+        check(coldIdx > 0 && mbIdx > coldIdx && mediaSrc.substring(coldIdx, mbIdx).contains("if (PKG_YANDEX.equals(targetPkg))"),
+                "CarMediaListenerService skips MediaBrowser.connect() on ru.yandex.music (prevents onGetRoot/Media3Looper ANR deadlock)");
+        check(OtaUpdater.compareVersions("4.3", "4.2.1") > 0, "OtaUpdater.compareVersions: 4.3 > 4.2.1");
 
         // 2. END-TO-END ObdBridgeManager.notifyListener() -> snap -> VehicleHealthMonitor.evaluate() chain!
         // Catches any missing field copy in notifyListener() (regression test for v4.0/v4.1 snap bug!)

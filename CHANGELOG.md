@@ -1,6 +1,10 @@
 # Changelog / История изменений
 
-## [4.2.1] — 2026-12-29 (Current Stable / Текущая стабильная)
+## [4.3] — 2027-01-01 (Current Stable / Текущая стабильная)
+- **EN:** **Eliminated Yandex Music Post-Sleep ANR Deadlock (`MediaBrowserService.onGetRoot` ↔ `Music:Media3Looper`):** forensic analysis of live `/data/anr/traces.txt` on KC97 revealed that calling `MediaBrowser.connect()` simultaneously with `ACTION_MEDIA_BUTTON` after an `ACC OFF/ON` stop deadlocked `ru.yandex.music`'s main thread (`onGetRoot` → `Object.wait`) against `Music:Media3Looper` (`Future.get`). `CarMediaListenerService.coldWakeAndPlay()` now bypasses `MediaBrowser.connect()` for `ru.yandex.music` and wakes playback directly via the clean Activity deep-link (`yandexmusic://radio/user/onyourwave?play=true`) with automatic return to KC97 Cockpit.
+- **RU:** **Устранён ANR («Закрыть / Подождать») Яндекс Музыки после короткой остановки / заправки (`ACC OFF → ON`):** анализ живого `/data/anr/traces.txt` с магнитолы показал точный взаимный тупик (deadlock) внутри `ru.yandex.music` между главным потоком (`MediaBrowserService.onGetRoot()` → `Object.wait()`) и потоком `Music:Media3Looper` (`Future.get()`) при вызове `MediaBrowser.connect()` одновременно с `ACTION_MEDIA_BUTTON`. В `CarMediaListenerService.coldWakeAndPlay()` полностью убран `MediaBrowser.connect()` для `ru.yandex.music` — холодный запуск идёт сразу через штатный Activity deep-link (`yandexmusic://radio/user/onyourwave?play=true`) с автовозвратом на рабочий стол лаунчера без зависаний.
+
+## [4.2.1] — 2026-12-29
 - **EN:** Moved `OtaUpdater.consumePendingOtaResult()` check from `MainActivity.onCreate()` to `MainActivity.onResume()` so `singleTask` relaunches (`am start` after a failed `pm install -r` when the Activity was not killed) immediately display the OTA error/rollback dialog.
 - **RU:** Перенесена проверка `OtaUpdater.consumePendingOtaResult()` из `MainActivity.onCreate()` в `MainActivity.onResume()`, чтобы при `launchMode="singleTask"` (когда ошибка `pm install -r` не убила открытый лаунчер) окно с причиной ошибки OTA и откатом показывалось сразу по `am start`.
 

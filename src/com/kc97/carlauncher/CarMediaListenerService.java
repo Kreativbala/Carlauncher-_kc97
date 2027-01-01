@@ -616,7 +616,9 @@ public class CarMediaListenerService extends NotificationListenerService {
                 MediaController c2 = instance != null ? instance.findController(targetPkg) : null;
                 if (c2 != null) {
                     try {
-                        c2.getTransportControls().playFromSearch("", new Bundle());
+                        if (!PKG_YANDEX.equals(targetPkg)) {
+                            c2.getTransportControls().playFromSearch("", new Bundle());
+                        }
                         c2.getTransportControls().play();
                     } catch (Throwable ignored) {}
                 }
@@ -668,10 +670,20 @@ public class CarMediaListenerService extends NotificationListenerService {
         String appTitle = PKG_SPOTIFY.equals(targetPkg) ? "Spotify" : "Яндекс Музыку";
         android.widget.Toast.makeText(appCtx, "▶ Запускаю " + appTitle + "…", android.widget.Toast.LENGTH_SHORT).show();
 
-        // 1. Send explicit KEYCODE_MEDIA_PLAY (126, never toggles pause!) to package receivers & services
-        sendExplicitWakeMediaPlay(appCtx, targetPkg);
+        // CRITICAL ANR FIX (captured in /data/anr/traces.txt 2027-01-01 15:07:30 on real KC97):
+        // ru.yandex.music has an internal ABBA deadlock between main-thread MediaBrowserService.onGetRoot()
+        // and Music:Media3Looper (androidx.media3.session) when MediaBrowser.connect() races with MEDIA_BUTTON
+        // after ACC sleep/wake! NEVER connect MediaBrowser or race MEDIA_BUTTON on Yandex Music —
+        // open its foreground autoplay deep-link directly and return Home once audio starts.
+        if (PKG_YANDEX.equals(targetPkg)) {
+            disconnectColdBrowser();
+            launchAutoPlayAndReturnHome(appCtx, targetPkg);
+            mainHandler.postDelayed(() -> coldStartInProgress = false, 5000L);
+            return;
+        }
 
-        // 2. Connect to player's MediaBrowserService in background (Android Auto protocol — zero UI flash!)
+        // For Spotify: wake background MediaBrowserService + explicit MEDIA_BUTTON, with fallback to autoplay Activity
+        sendExplicitWakeMediaPlay(appCtx, targetPkg);
         try {
             PackageManager pm = appCtx.getPackageManager();
             Intent browseIntent = new Intent("android.media.browse.MediaBrowserService");
@@ -724,8 +736,6 @@ public class CarMediaListenerService extends NotificationListenerService {
             Log.w(TAG, "MediaBrowser lookup note: " + e.getMessage());
         }
 
-        // 3. Guaranteed fallback at 4.5s: if background session didn't start audio (e.g. cold boot before login/wave init),
-        // fire autoplay deep-link / MediaStore PLAY_FROM_SEARCH and bring KC97 Cockpit right back to front!
         mainHandler.postDelayed(() -> {
             coldStartInProgress = false;
             if (!isTargetActivelyPlaying(appCtx, targetPkg)) {
@@ -839,7 +849,7 @@ public class CarMediaListenerService extends NotificationListenerService {
         if (!launched) return;
 
         // Nudge play() via MediaController once the app finishes cold initialization, then auto-minimize back to KC97 Cockpit!
-        int[] playNudgesMs = {2400, 4200};
+        int[] playNudgesMs = {2600, 4500};
         for (int delay : playNudgesMs) {
             mainHandler.postDelayed(() -> {
                 if (instance != null) instance.refreshAllSources();
@@ -848,7 +858,9 @@ public class CarMediaListenerService extends NotificationListenerService {
                     if (c != null) {
                         try {
                             c.getTransportControls().play();
-                            c.getTransportControls().playFromSearch("", new Bundle());
+                            if (!PKG_YANDEX.equals(targetPkg)) {
+                                c.getTransportControls().playFromSearch("", new Bundle());
+                            }
                         } catch (Throwable ignored) {}
                     }
                 }
